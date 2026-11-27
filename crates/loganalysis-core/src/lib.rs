@@ -29,7 +29,7 @@ pub use buffer::{
 };
 pub use constants::{
     parse_color_spec, ASYNC_SEARCH_THRESHOLD, COLOR_MAP, MAX_MONITOR_LINES, MONITOR_TRIM_BATCH,
-    TEXT_COLOR_MAP,
+    SAFE_HEAP_FILE_THRESHOLD_BYTES, TEXT_COLOR_MAP,
 };
 pub use error::{AdbError, FilterError, SearchError};
 pub use export::{escape_html, generate_html_report, Bookmark, BookmarkManager, HtmlReportOptions};

@@ -138,6 +138,7 @@ pub struct LogAnalysisWorkspace {
     pub(crate) recent_files_gen: u64,
     pub(crate) is_recent_workspaces_expanded: bool,
     pub(crate) recent_workspaces_scroll_handle: ScrollHandle,
+    pub(crate) recent_workspaces_last_offset_y: f32,
     pub(crate) is_dragging_recent_scrollbar: bool,
     pub(crate) pattern_history: PatternHistory,
     pub(crate) pattern_history_gen: u64,
@@ -151,6 +152,8 @@ pub struct LogAnalysisWorkspace {
     pub(crate) h_scrollbar_drag_grab_offset: Option<f32>,
     pub(crate) h_scrollbar_track_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     pub(crate) secondary_h_scrollbar_track_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    pub(crate) primary_last_clamped_scroll_y: std::rc::Rc<std::cell::Cell<f32>>,
+    pub(crate) secondary_last_clamped_scroll_y: std::rc::Rc<std::cell::Cell<f32>>,
     pub is_overflow_menu_open: bool,
     pub is_zen_mode: bool,
 
@@ -202,6 +205,7 @@ pub struct LogAnalysisWorkspace {
     // Auto-updater state
     pub(crate) update_settings: updater::UpdateSettings,
     pub(crate) update_settings_loaded: bool,
+    pub(crate) update_settings_user_edit_gen: u64,
     pub(crate) update_check_state: updater::UpdateCheckState,
     pub(crate) update_check_gen: u64,
     pub(crate) is_update_modal_open: bool,
@@ -403,6 +407,9 @@ impl LogAnalysisWorkspace {
                     if this.search_ctrl.query.trim().is_empty() {
                         this.search_ctrl.match_status = None;
                     }
+                    if !this.search_ctrl.query.is_empty() {
+                        this.input_focus = InputFocusTarget::SearchBar;
+                    }
                     this.update_cached_search_matcher();
                     cx.notify();
                 }
@@ -429,6 +436,9 @@ impl LogAnalysisWorkspace {
                 TextInputEvent::Change => {
                     this.filter_search_query = input.read(cx).text().to_string();
                     this.clear_filter_drag_state_fields();
+                    if !this.filter_search_query.is_empty() {
+                        this.input_focus = InputFocusTarget::FilterRuleSearch;
+                    }
                     cx.notify();
                 }
             },
@@ -520,6 +530,7 @@ impl LogAnalysisWorkspace {
             recent_files_gen: 0,
             is_recent_workspaces_expanded: false,
             recent_workspaces_scroll_handle: ScrollHandle::new(),
+            recent_workspaces_last_offset_y: 0.0,
             is_dragging_recent_scrollbar: false,
             pattern_history: PatternHistory::default(),
             pattern_history_gen: 0,
@@ -535,6 +546,8 @@ impl LogAnalysisWorkspace {
             secondary_h_scrollbar_track_bounds: std::rc::Rc::new(std::cell::Cell::new(
                 Bounds::default(),
             )),
+            primary_last_clamped_scroll_y: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            secondary_last_clamped_scroll_y: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             is_overflow_menu_open: false,
             is_zen_mode: WORKSPACE_DEFAULTS.is_zen_mode,
             is_line_detail_open: false,
@@ -569,6 +582,7 @@ impl LogAnalysisWorkspace {
             filter_dock_drag_start_size: 0.0,
             update_settings: updater::UpdateSettings::default(),
             update_settings_loaded: false,
+            update_settings_user_edit_gen: 0,
             update_check_state: updater::UpdateCheckState::Idle,
             update_check_gen: 0,
             is_update_modal_open: false,
@@ -1255,6 +1269,9 @@ impl LogAnalysisWorkspace {
             .unwrap_or(0);
 
         if scroll_handle_to_mouse_y(&self.scroll_handle, row_count, self.font_size, mouse_y) {
+            self.primary_last_clamped_scroll_y.set(
+                crate::components::log_view::read_clamped_vertical_scroll_y(&self.scroll_handle),
+            );
             cx.notify();
         }
     }
@@ -1278,6 +1295,11 @@ impl LogAnalysisWorkspace {
             self.font_size,
             mouse_y,
         ) {
+            self.secondary_last_clamped_scroll_y.set(
+                crate::components::log_view::read_clamped_vertical_scroll_y(
+                    &self.secondary_scroll_handle,
+                ),
+            );
             cx.notify();
         }
     }
@@ -1361,6 +1383,7 @@ impl LogAnalysisWorkspace {
         );
         self.recent_workspaces_scroll_handle
             .set_offset(point(px(0.0), px(target_y)));
+        self.recent_workspaces_last_offset_y = target_y;
         cx.notify();
     }
 
@@ -1608,6 +1631,7 @@ impl LogAnalysisWorkspace {
             .borrow()
             .base_handle
             .set_offset(Point::default());
+        self.primary_last_clamped_scroll_y.set(0.0);
         self.is_dragging_scrollbar = false;
         self.is_dragging_h_scrollbar = false;
         self.h_scrollbar_drag_grab_offset = None;
@@ -1709,6 +1733,7 @@ impl LogAnalysisWorkspace {
         if !self.is_recent_workspaces_expanded {
             self.recent_workspaces_scroll_handle
                 .set_offset(Point::default());
+            self.recent_workspaces_last_offset_y = 0.0;
             self.is_dragging_recent_scrollbar = false;
         }
         cx.notify();

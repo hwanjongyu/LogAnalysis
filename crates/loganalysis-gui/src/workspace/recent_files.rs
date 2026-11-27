@@ -36,6 +36,7 @@ impl LogAnalysisWorkspace {
             self.is_recent_workspaces_expanded = false;
             self.recent_workspaces_scroll_handle
                 .set_offset(Point::default());
+            self.recent_workspaces_last_offset_y = 0.0;
             self.is_dragging_recent_scrollbar = false;
         }
     }
@@ -140,6 +141,7 @@ impl LogAnalysisWorkspace {
         self.is_recent_workspaces_expanded = false;
         self.recent_workspaces_scroll_handle
             .set_offset(Point::default());
+        self.recent_workspaces_last_offset_y = 0.0;
         self.is_dragging_recent_scrollbar = false;
         let save_gen =
             RECENT_FILES_SAVE_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;

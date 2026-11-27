@@ -4,6 +4,10 @@ pub const MAX_MONITOR_LINES: usize = 200_000;
 pub const MONITOR_TRIM_BATCH: usize = 20_000;
 pub const ASYNC_SEARCH_THRESHOLD: usize = 50_000;
 
+/// Default file-size threshold (64 MiB) below which `FileLogBuffer::open` loads files
+/// into heap-owned memory (`Storage::Heap`) to prevent `SIGBUS` on external truncation.
+pub const SAFE_HEAP_FILE_THRESHOLD_BYTES: usize = 64 * 1024 * 1024;
+
 /// Background color map matching original LogAnalysis GUI
 pub const COLOR_MAP: &[(&str, &str, u32)] = &[
     ("Khaki", "#F0E68C", 0xF0E68C),

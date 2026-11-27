@@ -39,6 +39,7 @@ impl LogAnalysisWorkspace {
         } else {
             self.split_view.active_pane_is_secondary = false;
             self.secondary_selection.clear();
+            self.secondary_last_clamped_scroll_y.set(0.0);
             self.is_dragging_secondary_scrollbar = false;
             self.is_dragging_secondary_h_scrollbar = false;
             self.h_scrollbar_drag_grab_offset = None;
@@ -110,6 +111,7 @@ impl LogAnalysisWorkspace {
             .borrow()
             .base_handle
             .set_offset(Point::default());
+        self.secondary_last_clamped_scroll_y.set(0.0);
         self.is_dragging_secondary_scrollbar = false;
         self.is_dragging_secondary_h_scrollbar = false;
         self.h_scrollbar_drag_grab_offset = None;

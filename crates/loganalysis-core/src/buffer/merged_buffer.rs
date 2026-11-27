@@ -801,4 +801,43 @@ mod tests {
         let last_ts = merged.get_line_timestamp_micros(merged.line_count() - 1).unwrap();
         assert_eq!(last_ts, i64::MAX);
     }
+
+    #[test]
+    fn test_merged_log_buffer_open_multiple_survives_truncation() {
+        let mut file_a = write_named_temp(
+            b"01-01 10:00:00.100 A1\n01-01 10:00:02.000 A2\n",
+        );
+        let mut file_b = write_named_temp(
+            b"01-01 10:00:00.050 B1\n01-01 10:00:01.500 B2\n",
+        );
+
+        let merged = MergedLogBuffer::open_multiple(&[
+            file_a.path().to_path_buf(),
+            file_b.path().to_path_buf(),
+        ])
+        .expect("open_multiple");
+
+        assert_eq!(merged.line_count(), 4);
+
+        // Truncate both backing files to 0 bytes on disk.
+        file_a.as_file_mut().set_len(0).expect("truncate file_a");
+        file_a.as_file_mut().sync_all().expect("sync file_a");
+        file_b.as_file_mut().set_len(0).expect("truncate file_b");
+        file_b.as_file_mut().sync_all().expect("sync file_b");
+
+        assert_eq!(merged.line_count(), 4);
+        assert_eq!(merged.get_line(0).as_deref(), Some("01-01 10:00:00.050 B1"));
+        assert_eq!(merged.get_raw_line(1), Some(&b"01-01 10:00:00.100 A1"[..]));
+        assert_eq!(
+            merged.get_line_arc(2).as_deref(),
+            Some("01-01 10:00:01.500 B2")
+        );
+        assert_eq!(merged.get_line(3).as_deref(), Some("01-01 10:00:02.000 A2"));
+
+        let ts0 = merged.get_timestamp_micros(0).expect("ts0");
+        let ts1 = merged.get_timestamp_micros(1).expect("ts1");
+        let ts2 = merged.get_timestamp_micros(2).expect("ts2");
+        let ts3 = merged.get_timestamp_micros(3).expect("ts3");
+        assert!(ts0 < ts1 && ts1 < ts2 && ts2 < ts3);
+    }
 }

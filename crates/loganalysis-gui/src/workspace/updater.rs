@@ -301,7 +301,8 @@ pub fn is_newer_version(candidate_tag: &str, current_version: &str) -> bool {
 }
 
 /// Strictly validates that `raw` is an `https://github.com/hwanjongyu/LogAnalysis/releases...`
-/// URL with no whitespace, control chars, backslashes, userinfo, port, or path traversal.
+/// URL with no whitespace, control chars, backslashes, userinfo, port, query/fragment, percent-encoding,
+/// non-ASCII path bytes, or path traversal.
 pub fn validate_release_url(raw: &str) -> Result<String, UpdateError> {
     if raw.is_empty() || raw.len() > MAX_RELEASE_URL_BYTES {
         return Err(UpdateError::InvalidUrl(
@@ -313,9 +314,9 @@ pub fn validate_release_url(raw: &str) -> Result<String, UpdateError> {
             "URL contains whitespace or control characters".to_string(),
         ));
     }
-    if raw.contains('\\') {
+    if raw.contains(['%', '?', '#', '\\']) {
         return Err(UpdateError::InvalidUrl(
-            "URL contains backslash".to_string(),
+            "URL contains disallowed characters (%, ?, #, or \\)".to_string(),
         ));
     }
 
@@ -325,11 +326,9 @@ pub fn validate_release_url(raw: &str) -> Result<String, UpdateError> {
         ));
     };
 
-    let split_idx = after_scheme
-        .find(['/', '?', '#'])
-        .unwrap_or(after_scheme.len());
+    let split_idx = after_scheme.find('/').unwrap_or(after_scheme.len());
     let authority = &after_scheme[..split_idx];
-    let rest = &after_scheme[split_idx..];
+    let path = &after_scheme[split_idx..];
 
     if authority != "github.com" {
         return Err(UpdateError::InvalidUrl(
@@ -337,26 +336,48 @@ pub fn validate_release_url(raw: &str) -> Result<String, UpdateError> {
         ));
     }
 
-    let path_end = rest.find(['?', '#']).unwrap_or(rest.len());
-    let path = &rest[..path_end];
-
-    let allowed_repo_path = "/hwanjongyu/LogAnalysis/releases";
-    let valid_prefix = path == allowed_repo_path
-        || path
-            .strip_prefix(allowed_repo_path)
-            .is_some_and(|tail| tail.starts_with('/'));
-    if !valid_prefix {
+    if !path
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'/' | b'-'))
+    {
         return Err(UpdateError::InvalidUrl(
-            "URL path is outside the LogAnalysis releases namespace".to_string(),
+            "URL path contains disallowed non-allowlisted characters".to_string(),
         ));
     }
 
-    for segment in path.split('/') {
-        if segment == "." || segment == ".." {
-            return Err(UpdateError::InvalidUrl(
-                "URL path contains relative traversal segments".to_string(),
-            ));
+    if path
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+    {
+        return Err(UpdateError::InvalidUrl(
+            "URL path contains relative traversal segments".to_string(),
+        ));
+    }
+
+    const RELEASES_PREFIX: &str = "/hwanjongyu/LogAnalysis/releases";
+    let valid_route = if path == RELEASES_PREFIX {
+        true
+    } else if let Some(tag) = path.strip_prefix("/hwanjongyu/LogAnalysis/releases/tag/") {
+        !tag.is_empty() && !tag.contains('/') && parse_semver_core(tag).is_some()
+    } else if let Some(rest) = path.strip_prefix("/hwanjongyu/LogAnalysis/releases/download/") {
+        if let Some((tag, safe_filename)) = rest.split_once('/') {
+            !tag.is_empty()
+                && parse_semver_core(tag).is_some()
+                && !safe_filename.is_empty()
+                && !safe_filename.contains('/')
+                && safe_filename != "."
+                && safe_filename != ".."
+        } else {
+            false
         }
+    } else {
+        false
+    };
+
+    if !valid_route {
+        return Err(UpdateError::InvalidUrl(
+            "URL path is outside permitted LogAnalysis release routes".to_string(),
+        ));
     }
 
     Ok(raw.to_string())
@@ -538,19 +559,12 @@ pub fn parse_redirect_location_release(location: &str) -> Result<ReleaseInfo, Up
 
     let validated_url = validate_release_url(&candidate)?;
     let tag_prefix = "https://github.com/hwanjongyu/LogAnalysis/releases/tag/";
-    let Some(raw_tag_part) = validated_url.strip_prefix(tag_prefix) else {
+    let Some(raw_tag) = validated_url.strip_prefix(tag_prefix) else {
         return Err(UpdateError::InvalidUrl(
             "Fallback redirect did not point to a release tag URL".to_string(),
         ));
     };
-    let raw_tag = raw_tag_part
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(raw_tag_part);
-    if raw_tag.is_empty() || raw_tag.contains('/') {
-        return Err(UpdateError::InvalidVersion(raw_tag.to_string()));
-    }
-    if parse_semver_core(raw_tag).is_none() {
+    if raw_tag.is_empty() || raw_tag.contains('/') || parse_semver_core(raw_tag).is_none() {
         return Err(UpdateError::InvalidVersion(raw_tag.to_string()));
     }
 
@@ -923,6 +937,40 @@ pub fn check_github_latest_release(
     }
 }
 
+/// Merges disk-loaded `UpdateSettings` into `live` without overwriting
+/// user preferences edited before startup disk load completed (`user_edit_gen > 0`)
+/// or cache fields already populated by an earlier manual check.
+pub fn merge_loaded_update_settings(
+    live: &mut UpdateSettings,
+    loaded: UpdateSettings,
+    user_edit_gen: u64,
+) {
+    live.version = loaded.version;
+    if user_edit_gen == 0 {
+        live.auto_check_updates = loaded.auto_check_updates;
+        live.skipped_version = loaded.skipped_version;
+    }
+    if live.last_checked_epoch_secs.is_none()
+        && live.etag.is_none()
+        && live.cached_latest_release.is_none()
+    {
+        live.last_checked_epoch_secs = loaded.last_checked_epoch_secs;
+        live.etag = loaded.etag;
+        live.cached_latest_release = loaded.cached_latest_release;
+    }
+}
+
+/// Merges only HTTP check cache fields from `checked` into `live`,
+/// preserving user-owned preferences (`auto_check_updates`, `skipped_version`).
+pub fn merge_check_outcome_into_settings(
+    live: &mut UpdateSettings,
+    checked: UpdateSettings,
+) {
+    live.last_checked_epoch_secs = checked.last_checked_epoch_secs;
+    live.etag = checked.etag;
+    live.cached_latest_release = checked.cached_latest_release;
+}
+
 impl LogAnalysisWorkspace {
     /// Loads `update_settings.json` asynchronously and performs a throttled silent startup check.
     pub fn load_update_settings_and_maybe_check_async(&mut self, cx: &mut Context<Self>) {
@@ -941,18 +989,37 @@ impl LogAnalysisWorkspace {
             let mut next_check: Option<(u64, UpdateSettings)> = None;
 
             let _ = this.update(cx, |workspace, cx| {
-                workspace.update_settings = loaded.clone();
+                let had_user_edits = workspace.update_settings_user_edit_gen > 0;
+                let live_cache_was_empty = workspace.update_settings.last_checked_epoch_secs.is_none()
+                    && workspace.update_settings.etag.is_none()
+                    && workspace.update_settings.cached_latest_release.is_none();
+                let loaded_had_cache = loaded.last_checked_epoch_secs.is_some()
+                    || loaded.etag.is_some()
+                    || loaded.cached_latest_release.is_some();
+
+                merge_loaded_update_settings(
+                    &mut workspace.update_settings,
+                    loaded,
+                    workspace.update_settings_user_edit_gen,
+                );
                 workspace.update_settings_loaded = true;
 
-                if let Some(cached) = loaded.cached_latest_release.clone() {
-                    if is_newer_version(&cached.tag_name, env!("CARGO_PKG_VERSION")) {
-                        workspace.update_check_state = UpdateCheckState::UpdateAvailable(cached);
+                if workspace.update_check_gen == 0 {
+                    if let Some(cached) = workspace.update_settings.cached_latest_release.clone() {
+                        if is_newer_version(&cached.tag_name, env!("CARGO_PKG_VERSION")) {
+                            workspace.update_check_state =
+                                UpdateCheckState::UpdateAvailable(cached);
+                        }
+                    }
+
+                    if should_run_auto_check(&workspace.update_settings, now_secs) {
+                        let check_gen = next_update_check_gen(&mut workspace.update_check_gen);
+                        next_check = Some((check_gen, workspace.update_settings.clone()));
                     }
                 }
 
-                if should_run_auto_check(&workspace.update_settings, now_secs) {
-                    let check_gen = next_update_check_gen(&mut workspace.update_check_gen);
-                    next_check = Some((check_gen, workspace.update_settings.clone()));
+                if had_user_edits && live_cache_was_empty && loaded_had_cache {
+                    workspace.persist_update_settings_async(cx);
                 }
 
                 cx.notify();
@@ -964,18 +1031,12 @@ impl LogAnalysisWorkspace {
 
             let check_result = bg_executor
                 .spawn(async move {
-                    let res = check_github_latest_release(
+                    check_github_latest_release(
                         settings_snapshot,
                         env!("CARGO_PKG_VERSION"),
                         Duration::from_secs(STARTUP_CHECK_TIMEOUT_SECS),
                         current_epoch_secs(),
-                    );
-                    if let Ok((ref updated_settings, _)) = res {
-                        let save_gen =
-                            UPDATE_SETTINGS_SAVE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-                        save_update_settings_serialized(updated_settings, save_gen);
-                    }
-                    res
+                    )
                 })
                 .await;
 
@@ -984,9 +1045,13 @@ impl LogAnalysisWorkspace {
                     return;
                 }
                 match check_result {
-                    Ok((updated_settings, new_state)) => {
-                        workspace.update_settings = updated_settings;
+                    Ok((outcome_settings, new_state)) => {
+                        merge_check_outcome_into_settings(
+                            &mut workspace.update_settings,
+                            outcome_settings,
+                        );
                         workspace.update_check_state = new_state;
+                        workspace.persist_update_settings_async(cx);
                         cx.notify();
                     }
                     Err(err) => {
@@ -1016,18 +1081,12 @@ impl LogAnalysisWorkspace {
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let check_result = bg_executor
                 .spawn(async move {
-                    let res = check_github_latest_release(
+                    check_github_latest_release(
                         settings_snapshot,
                         env!("CARGO_PKG_VERSION"),
                         Duration::from_secs(MANUAL_CHECK_TIMEOUT_SECS),
                         current_epoch_secs(),
-                    );
-                    if let Ok((ref updated_settings, _)) = res {
-                        let save_gen =
-                            UPDATE_SETTINGS_SAVE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-                        save_update_settings_serialized(updated_settings, save_gen);
-                    }
-                    res
+                    )
                 })
                 .await;
 
@@ -1036,9 +1095,13 @@ impl LogAnalysisWorkspace {
                     return;
                 }
                 match check_result {
-                    Ok((updated_settings, new_state)) => {
-                        workspace.update_settings = updated_settings;
+                    Ok((outcome_settings, new_state)) => {
+                        merge_check_outcome_into_settings(
+                            &mut workspace.update_settings,
+                            outcome_settings,
+                        );
                         workspace.update_check_state = new_state;
+                        workspace.persist_update_settings_async(cx);
                     }
                     Err(err) => {
                         crate::logging::log_event(
@@ -1096,6 +1159,7 @@ impl LogAnalysisWorkspace {
     /// Toggles automatic startup update checks and persists `update_settings.json` asynchronously.
     pub fn toggle_auto_check_updates(&mut self, cx: &mut Context<Self>) {
         self.update_settings.auto_check_updates = !self.update_settings.auto_check_updates;
+        self.update_settings_user_edit_gen = self.update_settings_user_edit_gen.wrapping_add(1);
         let enabled = self.update_settings.auto_check_updates;
         self.status_text = if enabled {
             "Auto-check for updates on startup: ON".into()
@@ -1116,6 +1180,7 @@ impl LogAnalysisWorkspace {
             return;
         };
         self.update_settings.skipped_version = Some(tag.clone());
+        self.update_settings_user_edit_gen = self.update_settings_user_edit_gen.wrapping_add(1);
         let display = format_display_tag(&tag);
         self.status_text = format!("Skipped update notification for {display}").into();
         self.persist_update_settings_async(cx);
@@ -1189,12 +1254,12 @@ mod tests {
     use super::{
         apply_fallback_release_to_settings, build_conditional_etag, format_published_date,
         is_newer_version, is_update_check_current, load_update_settings_from_path,
-        next_update_check_gen, parse_github_release_json, parse_redirect_location_release,
-        parse_semver_core, parse_sha256_sums, platform_asset_name,
-        resolve_check_outcome_from_304, sanitize_release_notes,
-        save_update_settings_serialized_with, save_update_settings_to_path, should_run_auto_check,
-        validate_release_url, ReleaseInfo, SemVerCore, UpdateCheckState, UpdateError,
-        UpdateSettings, MAX_GITHUB_RESPONSE_BYTES, MAX_RELEASE_NOTES_CHARS,
+        merge_check_outcome_into_settings, merge_loaded_update_settings, next_update_check_gen,
+        parse_github_release_json, parse_redirect_location_release, parse_semver_core,
+        parse_sha256_sums, platform_asset_name, resolve_check_outcome_from_304,
+        sanitize_release_notes, save_update_settings_serialized_with, save_update_settings_to_path,
+        should_run_auto_check, validate_release_url, ReleaseInfo, SemVerCore, UpdateCheckState,
+        UpdateError, UpdateSettings, MAX_GITHUB_RESPONSE_BYTES, MAX_RELEASE_NOTES_CHARS,
         MAX_UPDATE_SETTINGS_BYTES, UPDATE_CHECK_INTERVAL_SECS, UPDATE_SETTINGS_VERSION,
     };
     use std::sync::atomic::AtomicU64;
@@ -1409,6 +1474,31 @@ mod tests {
             "/hwanjongyu/LogAnalysis/releases/tag/v0.3.0-rc.1"
         )
         .is_err());
+        assert!(parse_redirect_location_release(
+            "/hwanjongyu/LogAnalysis/releases/tag/v0.2.6?foo=bar"
+        )
+        .is_err());
+        assert!(parse_redirect_location_release(
+            "/hwanjongyu/LogAnalysis/releases/tag/v0.2.6#frag"
+        )
+        .is_err());
+        assert!(parse_redirect_location_release(
+            "/hwanjongyu/LogAnalysis/releases/tag/v0.2.6/extra"
+        )
+        .is_err());
+        assert!(parse_redirect_location_release(
+            "/hwanjongyu/LogAnalysis/releases/tag/v0.2.6%2Fextra"
+        )
+        .is_err());
+        assert!(parse_redirect_location_release(
+            "/hwanjongyu/LogAnalysis/releases/tag/v0.2.6+build1"
+        )
+        .is_err());
+        assert!(parse_redirect_location_release("/hwanjongyu/LogAnalysis/releases").is_err());
+        assert!(parse_redirect_location_release(
+            "/hwanjongyu/LogAnalysis/releases/download/v0.2.6/app.zip"
+        )
+        .is_err());
         assert!(parse_redirect_location_release("").is_err());
 
         // Richer cached API ReleaseInfo is preserved on fallback for the same tag
@@ -1437,11 +1527,16 @@ mod tests {
 
     #[test]
     fn test_validate_release_url_allowlist() {
-        assert!(
-            validate_release_url("https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.6")
-                .is_ok()
-        );
-        assert!(validate_release_url("https://github.com/hwanjongyu/LogAnalysis/releases").is_ok());
+        for good in [
+            "https://github.com/hwanjongyu/LogAnalysis/releases",
+            "https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.6",
+            "https://github.com/hwanjongyu/LogAnalysis/releases/download/v0.2.6/LogAnalysis-x86_64.AppImage",
+        ] {
+            assert!(
+                validate_release_url(good).is_ok(),
+                "expected validate_release_url to allow {good:?}"
+            );
+        }
 
         for bad in [
             "",
@@ -1457,6 +1552,21 @@ mod tests {
             "https://github.com/hwanjongyu/LogAnalysis/releases/./tag/v0.2.6",
             "https://github.com/hwanjongyu/LogAnalysis/releases\\tag",
             " https://github.com/hwanjongyu/LogAnalysis/releases",
+            "https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.6?foo=1",
+            "https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.6#frag",
+            "https://github.com/hwanjongyu/LogAnalysis/releases/%2e%2e",
+            "https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.6%2Fextra",
+            "https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.6\u{00E9}",
+            "https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.6+build1",
+            "https://github.com/hwanjongyu/LogAnalysis/releases/",
+            "https://github.com/hwanjongyu/LogAnalysis/releases/new",
+            "https://github.com/hwanjongyu/LogAnalysis/releases/latest",
+            "https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.6/extra",
+            "https://github.com/hwanjongyu/LogAnalysis/releases/download/v0.2.6/",
+            "https://github.com/hwanjongyu/LogAnalysis/releases/download/v0.2.6/..",
+            "https://github.com/hwanjongyu/LogAnalysis/releases/download/v0.2.6/.",
+            "https://github.com/hwanjongyu/LogAnalysis/releases/download/not-semver/app.zip",
+            "https://github.com/hwanjongyu/LogAnalysis/releases/download/v0.2.6/sub/app.zip",
         ] {
             assert!(
                 validate_release_url(bad).is_err(),
@@ -1618,5 +1728,130 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *./LogAnalysis-
         assert_eq!(appimage_hash[0], 0xfe);
         assert_eq!(appimage_hash[31], 0x10);
         assert_eq!(parse_sha256_sums(sums, "missing.zip"), None);
+    }
+
+    #[test]
+    fn test_merge_loaded_and_check_outcome_update_settings() {
+        let disk_release = ReleaseInfo {
+            tag_name: "v0.2.6".to_string(),
+            html_url: "https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.6".to_string(),
+            body: Some("Disk notes".to_string()),
+            published_at: Some("2026-11-20T00:00:00Z".to_string()),
+            assets: Vec::new(),
+        };
+        let loaded = UpdateSettings {
+            version: 2,
+            auto_check_updates: false,
+            last_checked_epoch_secs: Some(1000),
+            etag: Some("\"disk-etag\"".to_string()),
+            cached_latest_release: Some(disk_release.clone()),
+            skipped_version: Some("v0.2.6".to_string()),
+        };
+
+        // Case 1: user_edit_gen == 0 and empty live cache -> copies both user prefs and cache
+        let mut live_clean = UpdateSettings::default();
+        merge_loaded_update_settings(&mut live_clean, loaded.clone(), 0);
+        assert_eq!(live_clean.version, 2);
+        assert!(!live_clean.auto_check_updates);
+        assert_eq!(live_clean.skipped_version.as_deref(), Some("v0.2.6"));
+        assert_eq!(live_clean.last_checked_epoch_secs, Some(1000));
+        assert_eq!(live_clean.etag.as_deref(), Some("\"disk-etag\""));
+        assert_eq!(live_clean.cached_latest_release, Some(disk_release.clone()));
+
+        // Case 2: user_edit_gen > 0 and live cache already populated by manual check ->
+        // preserves live user edits AND live manual check cache
+        let manual_release = ReleaseInfo {
+            tag_name: "v0.2.7".to_string(),
+            html_url: "https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.7".to_string(),
+            body: Some("Manual notes".to_string()),
+            published_at: Some("2026-11-21T00:00:00Z".to_string()),
+            assets: Vec::new(),
+        };
+        let mut live_edited = UpdateSettings {
+            version: 1,
+            auto_check_updates: true,
+            last_checked_epoch_secs: Some(2000),
+            etag: Some("\"manual-etag\"".to_string()),
+            cached_latest_release: Some(manual_release.clone()),
+            skipped_version: Some("v0.2.7".to_string()),
+        };
+        merge_loaded_update_settings(&mut live_edited, loaded.clone(), 1);
+        assert_eq!(live_edited.version, 2);
+        assert!(live_edited.auto_check_updates);
+        assert_eq!(live_edited.skipped_version.as_deref(), Some("v0.2.7"));
+        assert_eq!(live_edited.last_checked_epoch_secs, Some(2000));
+        assert_eq!(live_edited.etag.as_deref(), Some("\"manual-etag\""));
+        assert_eq!(live_edited.cached_latest_release, Some(manual_release.clone()));
+
+        // Case 3: user_edit_gen > 0 with empty live cache -> preserves live user edits, adopts disk cache
+        let mut live_edited_no_cache = UpdateSettings {
+            version: 1,
+            auto_check_updates: true,
+            last_checked_epoch_secs: None,
+            etag: None,
+            cached_latest_release: None,
+            skipped_version: None,
+        };
+        merge_loaded_update_settings(&mut live_edited_no_cache, loaded.clone(), 2);
+        assert!(live_edited_no_cache.auto_check_updates);
+        assert_eq!(live_edited_no_cache.skipped_version, None);
+        assert_eq!(live_edited_no_cache.last_checked_epoch_secs, Some(1000));
+        assert_eq!(live_edited_no_cache.etag.as_deref(), Some("\"disk-etag\""));
+        assert_eq!(live_edited_no_cache.cached_latest_release, Some(disk_release));
+
+        // Case 4: user_edit_gen == 0 with already-populated manual check cache ->
+        // loads disk user prefs without overwriting the live manual check cache
+        let mut live_unmodified_with_cache = UpdateSettings {
+            version: 1,
+            auto_check_updates: true,
+            last_checked_epoch_secs: Some(2500),
+            etag: Some("\"live-manual-etag\"".to_string()),
+            cached_latest_release: Some(manual_release.clone()),
+            skipped_version: None,
+        };
+        merge_loaded_update_settings(&mut live_unmodified_with_cache, loaded, 0);
+        assert_eq!(live_unmodified_with_cache.version, 2);
+        assert!(!live_unmodified_with_cache.auto_check_updates);
+        assert_eq!(
+            live_unmodified_with_cache.skipped_version.as_deref(),
+            Some("v0.2.6")
+        );
+        assert_eq!(
+            live_unmodified_with_cache.last_checked_epoch_secs,
+            Some(2500)
+        );
+        assert_eq!(
+            live_unmodified_with_cache.etag.as_deref(),
+            Some("\"live-manual-etag\"")
+        );
+        assert_eq!(
+            live_unmodified_with_cache.cached_latest_release,
+            Some(manual_release.clone())
+        );
+
+        // Case 5: merge_check_outcome_into_settings updates only HTTP cache fields, preserving user prefs
+        let mut live_before_http = UpdateSettings {
+            version: 7,
+            auto_check_updates: false,
+            last_checked_epoch_secs: Some(1000),
+            etag: Some("\"old-etag\"".to_string()),
+            cached_latest_release: None,
+            skipped_version: Some("v0.2.6".to_string()),
+        };
+        let checked_snapshot = UpdateSettings {
+            version: 1,
+            auto_check_updates: true,
+            last_checked_epoch_secs: Some(3000),
+            etag: Some("\"new-etag\"".to_string()),
+            cached_latest_release: Some(manual_release.clone()),
+            skipped_version: None,
+        };
+        merge_check_outcome_into_settings(&mut live_before_http, checked_snapshot);
+        assert_eq!(live_before_http.version, 7);
+        assert!(!live_before_http.auto_check_updates);
+        assert_eq!(live_before_http.skipped_version.as_deref(), Some("v0.2.6"));
+        assert_eq!(live_before_http.last_checked_epoch_secs, Some(3000));
+        assert_eq!(live_before_http.etag.as_deref(), Some("\"new-etag\""));
+        assert_eq!(live_before_http.cached_latest_release, Some(manual_release));
     }
 }

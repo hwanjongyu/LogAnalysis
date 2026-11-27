@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use memmap2::Mmap;
@@ -115,11 +115,27 @@ impl FileLogBuffer {
         })
     }
 
-    /// Loads a file from path, mapping it into memory and computing line offsets.
+    fn read_file_to_heap(mut file: File, file_len: usize) -> io::Result<Storage> {
+        let mut bytes = Vec::with_capacity(file_len);
+        file.read_to_end(&mut bytes)?;
+        Ok(Storage::Heap(bytes))
+    }
+
+    /// Loads a file from path, using heap-owned memory up to `SAFE_HEAP_FILE_THRESHOLD_BYTES`
+    /// (64 MiB) to prevent `SIGBUS` on external truncation, and memory-mapped I/O above it.
     pub fn open<P: AsRef<Path>>(path: P) -> io::Result<Self> {
-        use std::io::{Read, Seek, SeekFrom};
+        Self::open_with_heap_threshold(path, crate::constants::SAFE_HEAP_FILE_THRESHOLD_BYTES)
+    }
+
+    /// Loads a file from path, storing files with `file_len <= heap_threshold_bytes` in
+    /// heap-owned memory (`Storage::Heap`) and larger non-empty files via memory-mapped I/O
+    /// (`Storage::Mmap`) with automatic heap fallback if `Mmap::map` fails.
+    pub fn open_with_heap_threshold<P: AsRef<Path>>(
+        path: P,
+        heap_threshold_bytes: usize,
+    ) -> io::Result<Self> {
         let path_buf = path.as_ref().to_path_buf();
-        let mut file = File::open(&path_buf)?;
+        let file = File::open(&path_buf)?;
         let metadata = file.metadata()?;
         let file_len = usize::try_from(metadata.len()).map_err(|_| {
             io::Error::new(
@@ -132,37 +148,31 @@ impl FileLogBuffer {
             return Ok(Self::from_storage(path_buf, Storage::Heap(Vec::new())));
         }
 
-        // Safety: We assume the file is opened in read-only mode and not concurrently modified.
+        if file_len <= heap_threshold_bytes {
+            let storage = Self::read_file_to_heap(file, file_len)?;
+            return Ok(Self::from_storage(path_buf, storage));
+        }
+
+        // Safety: The caller explicitly accepts memory-mapped I/O for files exceeding
+        // `heap_threshold_bytes`; falls back to heap allocation if `Mmap::map` fails.
         let storage = match unsafe { Mmap::map(&file) } {
             Ok(mmap) => Storage::Mmap(mmap, file),
-            Err(_) => {
-                // Fallback to heap allocation if mmap is unsupported; rewind existing handle
-                file.seek(SeekFrom::Start(0))?;
-                let mut bytes = Vec::with_capacity(file_len);
-                file.read_to_end(&mut bytes)?;
-                Storage::Heap(bytes)
-            }
+            Err(_) => Self::read_file_to_heap(file, file_len)?,
         };
 
         Ok(Self::from_storage(path_buf, storage))
     }
 
+    /// Loads a non-empty file using memory-mapped I/O regardless of file size,
+    /// falling back to heap allocation if `Mmap::map` is unsupported.
+    pub fn open_mmap<P: AsRef<Path>>(path: P) -> io::Result<Self> {
+        Self::open_with_heap_threshold(path, 0)
+    }
+
     /// Loads a file completely into heap-owned memory (`Storage::Heap`), making all subsequent
     /// reads immune to external file truncation (`SIGBUS`). Intended for volatile/rotating logs.
     pub fn open_heap<P: AsRef<Path>>(path: P) -> io::Result<Self> {
-        use std::io::Read;
-        let path_buf = path.as_ref().to_path_buf();
-        let mut file = File::open(&path_buf)?;
-        let metadata = file.metadata()?;
-        let file_len = usize::try_from(metadata.len()).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "File size exceeds addressable usize range",
-            )
-        })?;
-        let mut bytes = Vec::with_capacity(file_len);
-        file.read_to_end(&mut bytes)?;
-        Ok(Self::from_storage(path_buf, Storage::Heap(bytes)))
+        Self::open_with_heap_threshold(path, usize::MAX)
     }
 
     /// Returns `true` if this buffer is backed by heap memory rather than an OS memory mapping.
@@ -308,7 +318,7 @@ mod tests {
         tmp.write_all(content).expect("write initial content");
         tmp.flush().expect("flush initial content");
 
-        let buf = FileLogBuffer::open(tmp.path()).expect("open mmap buffer");
+        let buf = FileLogBuffer::open_mmap(tmp.path()).expect("open mmap buffer");
         assert!(!buf.is_heap_backed());
         assert!(!buf.is_truncated_on_disk());
         assert_eq!(buf.line_count(), 2);
@@ -394,7 +404,7 @@ mod tests {
         )
         .expect("write initial log");
 
-        let buf = FileLogBuffer::open(&orig_path).expect("open mmap buffer");
+        let buf = FileLogBuffer::open_mmap(&orig_path).expect("open mmap buffer");
         assert!(!buf.is_heap_backed());
         assert!(!buf.is_truncated_on_disk());
 
@@ -418,6 +428,102 @@ mod tests {
         assert!(
             buf.is_truncated_on_disk(),
             "Truncating the mapped inode itself must return true"
+        );
+    }
+
+    #[test]
+    fn test_file_log_buffer_open_defaults_to_heap_and_survives_truncation() {
+        use std::io::{Seek, SeekFrom};
+
+        assert_eq!(crate::SAFE_HEAP_FILE_THRESHOLD_BYTES, 64 * 1024 * 1024);
+
+        let mut tmp = NamedTempFile::new().expect("create temp file");
+        let content = b"11-06 10:00:00.000 line zero\n11-06 10:00:01.000 line one\n11-06 10:00:02.000 line two\n";
+        tmp.write_all(content).expect("write initial lines");
+        tmp.flush().expect("flush initial lines");
+
+        let buf = FileLogBuffer::open(tmp.path()).expect("open file with safe heap default");
+        assert!(buf.is_heap_backed());
+        assert!(!buf.is_truncated_on_disk());
+        assert_eq!(buf.line_count(), 3);
+        assert_eq!(buf.byte_size(), content.len());
+
+        // Overwrite the backing file in-place with shorter, different content.
+        tmp.as_file()
+            .seek(SeekFrom::Start(0))
+            .expect("seek to start for overwrite");
+        tmp.as_file()
+            .write_all(b"overwritten!\n")
+            .expect("overwrite file in-place");
+        tmp.as_file().set_len(13).expect("shrink after overwrite");
+        tmp.as_file().sync_all().expect("sync overwritten file");
+
+        assert!(buf.is_heap_backed());
+        assert!(!buf.is_truncated_on_disk());
+        assert_eq!(buf.line_count(), 3);
+        assert_eq!(buf.get_raw_line(0), Some(&b"11-06 10:00:00.000 line zero"[..]));
+        assert_eq!(buf.get_line(1).as_deref(), Some("11-06 10:00:01.000 line one"));
+        assert_eq!(
+            buf.get_line_arc(2).as_deref(),
+            Some("11-06 10:00:02.000 line two")
+        );
+
+        // Truncate the backing file completely to 0 bytes; heap buffer must remain intact.
+        tmp.as_file().set_len(0).expect("truncate backing file");
+        tmp.as_file().sync_all().expect("sync truncated file");
+
+        assert!(buf.is_heap_backed());
+        assert!(!buf.is_truncated_on_disk());
+        assert_eq!(buf.line_count(), 3);
+        assert_eq!(buf.get_raw_line(0), Some(&b"11-06 10:00:00.000 line zero"[..]));
+        assert_eq!(buf.get_line(1).as_deref(), Some("11-06 10:00:01.000 line one"));
+        assert_eq!(
+            buf.get_line_arc(2).as_deref(),
+            Some("11-06 10:00:02.000 line two")
+        );
+    }
+
+    #[test]
+    fn test_file_log_buffer_open_with_heap_threshold_boundary() {
+        let mut tmp = NamedTempFile::new().expect("create temp file");
+        let content = b"11-06 10:00:00.000 alpha\n11-06 10:00:01.000 beta\n";
+        tmp.write_all(content).expect("write test content");
+        tmp.flush().expect("flush test content");
+        let file_len = content.len();
+
+        // Exactly at threshold (file_len <= threshold): Heap
+        let at_threshold = FileLogBuffer::open_with_heap_threshold(tmp.path(), file_len)
+            .expect("open at exact threshold");
+        assert!(
+            at_threshold.is_heap_backed(),
+            "file_len == threshold must use Heap"
+        );
+        assert_eq!(at_threshold.line_count(), 2);
+        assert_eq!(
+            at_threshold.get_line(0).as_deref(),
+            Some("11-06 10:00:00.000 alpha")
+        );
+
+        // Above file_len (file_len < threshold): Heap
+        let above_threshold = FileLogBuffer::open_with_heap_threshold(tmp.path(), file_len + 1)
+            .expect("open below threshold");
+        assert!(
+            above_threshold.is_heap_backed(),
+            "file_len < threshold must use Heap"
+        );
+        assert_eq!(above_threshold.line_count(), 2);
+
+        // Below file_len (file_len > threshold): Mmap
+        let below_threshold = FileLogBuffer::open_with_heap_threshold(tmp.path(), file_len - 1)
+            .expect("open above threshold");
+        assert!(
+            !below_threshold.is_heap_backed(),
+            "file_len > threshold must use Mmap"
+        );
+        assert_eq!(below_threshold.line_count(), 2);
+        assert_eq!(
+            below_threshold.get_line(1).as_deref(),
+            Some("11-06 10:00:01.000 beta")
         );
     }
 }

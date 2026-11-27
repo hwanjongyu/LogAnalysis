@@ -39,10 +39,13 @@ pub fn render_find_bar(
                     .id("input-find-bar")
                     .w(px(220.0))
                     .h(px(26.0))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.input_focus = InputFocusTarget::SearchBar;
-                        window.focus(&this.find_input.read(cx).focus_handle);
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.input_focus = InputFocusTarget::SearchBar;
+                            window.focus(&this.find_input.read(cx).focus_handle);
+                        }),
+                    )
                     .child(workspace.find_input.clone()),
             )
             .children(if !workspace.search_ctrl.query.is_empty() {

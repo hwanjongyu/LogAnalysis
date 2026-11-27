@@ -46,6 +46,22 @@ pub fn workspace_shows_filter_dock(is_zen_mode: bool, is_filter_dock_visible: bo
     !is_zen_mode && is_filter_dock_visible
 }
 
+/// Resolves which non-modal text input (if any) should hold window focus when no modal dialog is open.
+/// Returns `InputFocusTarget::None` when focus should return to the root workspace `focus_handle`.
+pub fn resolve_non_modal_focus_target(
+    input_focus: InputFocusTarget,
+    is_search_visible: bool,
+    is_filter_dock_shown: bool,
+) -> InputFocusTarget {
+    match input_focus {
+        InputFocusTarget::SearchBar if is_search_visible => InputFocusTarget::SearchBar,
+        InputFocusTarget::FilterRuleSearch if is_filter_dock_shown => {
+            InputFocusTarget::FilterRuleSearch
+        }
+        _ => InputFocusTarget::None,
+    }
+}
+
 macro_rules! define_default_keybindings {
     ($(($key:literal, $action:path)),* $(,)?) => {
         /// Returns keystroke to canonical action name contract entries used for global shortcuts.
@@ -203,20 +219,30 @@ impl Render for LogAnalysisWorkspace {
             if !self.focus_handle.is_focused(window) {
                 window.focus(&self.focus_handle);
             }
-        } else if self.search_ctrl.is_visible && self.input_focus == InputFocusTarget::SearchBar {
-            if !find_input_focused {
-                window.focus(&self.find_input.read(cx).focus_handle);
+        } else {
+            let non_modal_target = resolve_non_modal_focus_target(
+                self.input_focus,
+                self.search_ctrl.is_visible,
+                workspace_shows_filter_dock(self.is_zen_mode, self.is_filter_dock_visible),
+            );
+            match non_modal_target {
+                InputFocusTarget::SearchBar => {
+                    if !find_input_focused {
+                        window.focus(&self.find_input.read(cx).focus_handle);
+                    }
+                }
+                InputFocusTarget::FilterRuleSearch => {
+                    if !filter_rule_focused {
+                        window.focus(&self.filter_rule_input.read(cx).focus_handle);
+                    }
+                }
+                _ => {
+                    self.input_focus = InputFocusTarget::None;
+                    if !self.focus_handle.is_focused(window) {
+                        window.focus(&self.focus_handle);
+                    }
+                }
             }
-        } else if !modal_pattern_focused
-            && !modal_bg_hex_focused
-            && !modal_fg_hex_focused
-            && !note_input_focused
-            && !find_input_focused
-            && !palette_input_focused
-            && !filter_rule_focused
-            && !self.focus_handle.is_focused(window)
-        {
-            window.focus(&self.focus_handle);
         }
 
         let theme = self.theme;
@@ -1052,6 +1078,76 @@ mod tests {
                 specs.contains(&pair),
                 "Missing macOS keybinding parity spec: {:?}",
                 pair
+            );
+        }
+    }
+
+    #[test]
+    fn test_resolve_non_modal_focus_target_matrix() {
+        use super::{resolve_non_modal_focus_target, workspace_shows_filter_dock, InputFocusTarget};
+
+        assert_eq!(
+            resolve_non_modal_focus_target(InputFocusTarget::SearchBar, true, false),
+            InputFocusTarget::SearchBar
+        );
+        assert_eq!(
+            resolve_non_modal_focus_target(InputFocusTarget::SearchBar, true, true),
+            InputFocusTarget::SearchBar
+        );
+        assert_eq!(
+            resolve_non_modal_focus_target(InputFocusTarget::SearchBar, false, true),
+            InputFocusTarget::None
+        );
+        assert_eq!(
+            resolve_non_modal_focus_target(InputFocusTarget::SearchBar, false, false),
+            InputFocusTarget::None
+        );
+
+        let dock_shown = workspace_shows_filter_dock(false, true);
+        let dock_hidden = workspace_shows_filter_dock(false, false);
+        let zen_hidden = workspace_shows_filter_dock(true, true);
+        let zen_dock_hidden = workspace_shows_filter_dock(true, false);
+        assert!(dock_shown);
+        assert!(!dock_hidden);
+        assert!(!zen_hidden);
+        assert!(!zen_dock_hidden);
+
+        assert_eq!(
+            resolve_non_modal_focus_target(InputFocusTarget::FilterRuleSearch, false, dock_shown),
+            InputFocusTarget::FilterRuleSearch
+        );
+        assert_eq!(
+            resolve_non_modal_focus_target(InputFocusTarget::FilterRuleSearch, true, dock_shown),
+            InputFocusTarget::FilterRuleSearch
+        );
+        assert_eq!(
+            resolve_non_modal_focus_target(InputFocusTarget::FilterRuleSearch, true, dock_hidden),
+            InputFocusTarget::None
+        );
+        assert_eq!(
+            resolve_non_modal_focus_target(InputFocusTarget::FilterRuleSearch, false, dock_hidden),
+            InputFocusTarget::None
+        );
+        assert_eq!(
+            resolve_non_modal_focus_target(InputFocusTarget::FilterRuleSearch, true, zen_hidden),
+            InputFocusTarget::None
+        );
+        assert_eq!(
+            resolve_non_modal_focus_target(InputFocusTarget::FilterRuleSearch, false, zen_hidden),
+            InputFocusTarget::None
+        );
+
+        for stale in [
+            InputFocusTarget::None,
+            InputFocusTarget::ModalPattern,
+            InputFocusTarget::ModalBgHex,
+            InputFocusTarget::ModalFgHex,
+            InputFocusTarget::CommandPalette,
+            InputFocusTarget::BookmarkNote,
+        ] {
+            assert_eq!(
+                resolve_non_modal_focus_target(stale, true, true),
+                InputFocusTarget::None
             );
         }
     }

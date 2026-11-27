@@ -182,6 +182,28 @@ pub fn should_consume_recent_scroll_wheel(delta_y: f32, scroll_y: f32, max_scrol
     }
 }
 
+/// Computes `(next_offset_y, should_consume)` for the Recent Workspaces scroll list
+/// using the tracked pre-event clamped offset `prev_offset_y` (`<= 0.0`), the incoming
+/// wheel `delta_y`, and the container's `max_scroll_y` (`>= 0.0`).
+pub fn resolve_recent_scroll_wheel(
+    prev_offset_y: f32,
+    delta_y: f32,
+    max_scroll_y: f32,
+) -> (f32, bool) {
+    if !max_scroll_y.is_finite() || max_scroll_y <= 0.5 || !delta_y.is_finite() {
+        return (0.0, false);
+    }
+    let clamped_prev = clamp_non_positive_scroll_offset(prev_offset_y, max_scroll_y);
+    let prev_scroll_y = (-clamped_prev).clamp(0.0, max_scroll_y);
+    let consume = should_consume_recent_scroll_wheel(delta_y, prev_scroll_y, max_scroll_y);
+    let next_offset_y = if consume {
+        clamp_non_positive_scroll_offset(clamped_prev + delta_y, max_scroll_y)
+    } else {
+        clamped_prev
+    };
+    (next_offset_y, consume)
+}
+
 /// Computes the rendered log row height in logical pixels for a given `font_size`.
 #[inline]
 pub fn log_row_height_px(font_size: f32) -> f32 {
@@ -1055,19 +1077,47 @@ pub fn resolve_widest_visible_row_idx(
         .or(Some(0))
 }
 
-/// Clamps raw GPUI horizontal scroll offset (always <= 0.0) into `[-max_scroll_x, 0.0]`,
-/// guarding non-finite inputs (`NaN`, `Infinity`) and normalizing `-0.0` to `0.0`.
 #[inline]
-pub fn clamp_horizontal_scroll_x(scroll_x: f32, max_scroll_x: f32) -> f32 {
-    if !scroll_x.is_finite() || !max_scroll_x.is_finite() || max_scroll_x <= 0.0 {
+fn clamp_non_positive_scroll_offset(offset: f32, max_offset: f32) -> f32 {
+    if !offset.is_finite() || !max_offset.is_finite() || max_offset <= 0.0 {
         return 0.0;
     }
-    let clamped = scroll_x.clamp(-max_scroll_x, 0.0);
+    let clamped = offset.clamp(-max_offset, 0.0);
     if clamped == 0.0 {
         0.0
     } else {
         clamped
     }
+}
+
+/// Clamps raw GPUI horizontal scroll offset (always <= 0.0) into `[-max_scroll_x, 0.0]`,
+/// guarding non-finite inputs (`NaN`, `Infinity`) and normalizing `-0.0` to `0.0`.
+#[inline]
+pub fn clamp_horizontal_scroll_x(scroll_x: f32, max_scroll_x: f32) -> f32 {
+    clamp_non_positive_scroll_offset(scroll_x, max_scroll_x)
+}
+
+/// Reads and clamps a `UniformListScrollHandle`'s current vertical scroll offset into `[-max_y, 0.0]`.
+pub(crate) fn read_clamped_vertical_scroll_y(handle: &UniformListScrollHandle) -> f32 {
+    let st = handle.0.borrow();
+    let max_y: f32 = st.base_handle.max_offset().height.into();
+    let raw_y: f32 = st.base_handle.offset().y.into();
+    clamp_non_positive_scroll_offset(raw_y, max_y)
+}
+
+/// Computes `(next_x, restored_y)` for a Shift+wheel horizontal scroll event on a log pane.
+/// Restores the exact pre-Shift clamped vertical offset `last_clamped_y` (`<= 0.0`) clamped
+/// to `[-max_y, 0.0]` so boundary-clamped GPUI wheel deltas never cause vertical jumps.
+pub fn compute_shift_horizontal_scroll(
+    cur_x: f32,
+    delta_y: f32,
+    max_x: f32,
+    last_clamped_y: f32,
+    max_y: f32,
+) -> (f32, f32) {
+    let next_x = clamp_horizontal_scroll_x(cur_x + delta_y, max_x);
+    let restored_y = clamp_non_positive_scroll_offset(last_clamped_y, max_y);
+    (next_x, restored_y)
 }
 
 /// Computes horizontal scrollbar thumb geometry. Returns `None` when content fits in viewport.
@@ -2174,28 +2224,35 @@ fn render_log_list(
     }
 
     list = list.on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, window, cx| {
+        let (handle, last_clamped_y_cell) = if is_primary {
+            (&this.scroll_handle, &this.primary_last_clamped_scroll_y)
+        } else {
+            (
+                &this.secondary_scroll_handle,
+                &this.secondary_last_clamped_scroll_y,
+            )
+        };
         if !this.full_line_display || !event.modifiers.shift {
+            last_clamped_y_cell.set(read_clamped_vertical_scroll_y(handle));
             return;
         }
         let pixel_delta = event.delta.pixel_delta(window.line_height());
         if pixel_delta.x.is_zero() && !pixel_delta.y.is_zero() {
-            let handle = if is_primary {
-                &this.scroll_handle
-            } else {
-                &this.secondary_scroll_handle
-            };
             let state = handle.0.borrow();
             let max_offset = state.base_handle.max_offset();
             let max_x: f32 = max_offset.width.into();
             let max_y: f32 = max_offset.height.into();
             let cur = state.base_handle.offset();
-            let restored_y = (f32::from(cur.y) - f32::from(pixel_delta.y)).clamp(-max_y, 0.0);
-            let next_x = clamp_horizontal_scroll_x(
-                f32::from(cur.x) + f32::from(pixel_delta.y),
+            let (next_x, restored_y) = compute_shift_horizontal_scroll(
+                f32::from(cur.x),
+                f32::from(pixel_delta.y),
                 max_x,
+                last_clamped_y_cell.get(),
+                max_y,
             );
             state.base_handle.set_offset(point(px(next_x), px(restored_y)));
             drop(state);
+            last_clamped_y_cell.set(restored_y);
             cx.stop_propagation();
             cx.notify();
         }
@@ -2305,6 +2362,11 @@ fn render_log_list(
     let scroll_handle_for_prepaint = scroll_handle.clone();
     let weak_for_prepaint = weak_self.clone();
     let full_line_for_prepaint = workspace.full_line_display;
+    let last_clamped_y_cell = if is_primary {
+        workspace.primary_last_clamped_scroll_y.clone()
+    } else {
+        workspace.secondary_last_clamped_scroll_y.clone()
+    };
 
     let list_and_scrollbar = div()
         .flex_1()
@@ -2314,6 +2376,7 @@ fn render_log_list(
         .flex_row()
         .overflow_hidden()
         .on_children_prepainted(move |_, window, _cx| {
+            last_clamped_y_cell.set(read_clamped_vertical_scroll_y(&scroll_handle_for_prepaint));
             let latest = read_h_scroll_render_snapshot(
                 &scroll_handle_for_prepaint,
                 full_line_for_prepaint,
@@ -3282,15 +3345,16 @@ fn render_onboarding_empty_state(
                                                     .height,
                                             )
                                             .max(0.0);
-                                            let prev_scroll_y = (-f32::from(
-                                                this.recent_workspaces_scroll_handle.offset().y,
-                                            ) + delta_y)
-                                                .clamp(0.0, max_scroll_y);
-                                            if should_consume_recent_scroll_wheel(
-                                                delta_y,
-                                                prev_scroll_y,
-                                                max_scroll_y,
-                                            ) {
+                                            let (next_offset_y, consume) =
+                                                resolve_recent_scroll_wheel(
+                                                    this.recent_workspaces_last_offset_y,
+                                                    delta_y,
+                                                    max_scroll_y,
+                                                );
+                                            this.recent_workspaces_scroll_handle
+                                                .set_offset(point(px(0.0), px(next_offset_y)));
+                                            this.recent_workspaces_last_offset_y = next_offset_y;
+                                            if consume {
                                                 cx.stop_propagation();
                                             }
                                         },
@@ -4289,5 +4353,83 @@ mod tests {
         assert!(!should_consume_recent_scroll_wheel(-0.0, 85.0, 170.0));
         assert!(!should_consume_recent_scroll_wheel(f32::NAN, 85.0, 170.0));
         assert!(!should_consume_recent_scroll_wheel(-16.0, f32::NAN, 170.0));
+    }
+
+    #[test]
+    fn test_resolve_recent_scroll_wheel() {
+        use super::resolve_recent_scroll_wheel;
+
+        // Non-overflow / invalid inputs return (0.0, false)
+        for max_scroll in [0.0, 0.5, -5.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(resolve_recent_scroll_wheel(-10.0, -16.0, max_scroll), (0.0, false));
+        }
+        assert_eq!(resolve_recent_scroll_wheel(-10.0, f32::NAN, 170.0), (0.0, false));
+
+        // Top boundary (0.0): scrolling up (+delta) does not consume & reverts to 0.0;
+        // scrolling down (-delta) consumes & clamps
+        let (next_top_up, consume_top_up) = resolve_recent_scroll_wheel(0.0, 16.0, 170.0);
+        assert_eq!(next_top_up.to_bits(), 0.0f32.to_bits());
+        assert!(!consume_top_up);
+
+        assert_eq!(resolve_recent_scroll_wheel(-0.0, 16.0, 170.0).0.to_bits(), 0.0f32.to_bits());
+
+        assert_eq!(resolve_recent_scroll_wheel(0.0, -24.0, 170.0), (-24.0, true));
+        assert_eq!(resolve_recent_scroll_wheel(0.0, -500.0, 170.0), (-170.0, true));
+
+        // Middle of range: consumes both up and down and clamps to [-max_scroll_y, 0.0]
+        assert_eq!(resolve_recent_scroll_wheel(-85.0, -20.0, 170.0), (-105.0, true));
+        assert_eq!(resolve_recent_scroll_wheel(-85.0, 20.0, 170.0), (-65.0, true));
+        let (clamped_up, consume_mid_up) = resolve_recent_scroll_wheel(-10.0, 50.0, 170.0);
+        assert_eq!(clamped_up.to_bits(), 0.0f32.to_bits());
+        assert!(consume_mid_up);
+
+        // Bottom boundary (-170.0): scrolling down (-delta) does not consume & reverts to -170.0;
+        // scrolling up (+delta) consumes
+        assert_eq!(resolve_recent_scroll_wheel(-170.0, -16.0, 170.0), (-170.0, false));
+        assert_eq!(resolve_recent_scroll_wheel(-170.0, 24.0, 170.0), (-146.0, true));
+
+        // Out-of-bounds / NaN prev_offset_y normalized safely
+        assert_eq!(resolve_recent_scroll_wheel(-999.0, -16.0, 170.0), (-170.0, false));
+        assert_eq!(resolve_recent_scroll_wheel(50.0, 16.0, 170.0), (0.0, false));
+        assert_eq!(resolve_recent_scroll_wheel(f32::NAN, -16.0, 170.0), (-16.0, true));
+    }
+
+    #[test]
+    fn test_compute_shift_horizontal_scroll() {
+        use super::compute_shift_horizontal_scroll;
+
+        // Top boundary (last_clamped_y == 0.0): horizontal scroll updates x while keeping y == 0.0
+        let (nx, ny) = compute_shift_horizontal_scroll(-20.0, -30.0, 200.0, 0.0, 500.0);
+        assert_eq!(nx, -50.0);
+        assert_eq!(ny.to_bits(), 0.0f32.to_bits());
+
+        // Scrolling right/up with Shift at top boundary still preserves y == 0.0 (no vertical jump)
+        let (nx, ny) = compute_shift_horizontal_scroll(-20.0, 40.0, 200.0, -0.0, 500.0);
+        assert_eq!(nx.to_bits(), 0.0f32.to_bits());
+        assert_eq!(ny.to_bits(), 0.0f32.to_bits());
+
+        // Middle vertical offset preserved exactly
+        let (nx, ny) = compute_shift_horizontal_scroll(-100.0, -150.0, 200.0, -240.0, 500.0);
+        assert_eq!(nx, -200.0);
+        assert_eq!(ny, -240.0);
+
+        // Bottom boundary (-max_y) preserved exactly
+        let (nx, ny) = compute_shift_horizontal_scroll(0.0, -40.0, 200.0, -500.0, 500.0);
+        assert_eq!(nx, -40.0);
+        assert_eq!(ny, -500.0);
+
+        // Out-of-range / NaN / non-overflowing vertical and horizontal ranges handled cleanly
+        assert_eq!(
+            compute_shift_horizontal_scroll(f32::NAN, -10.0, 200.0, -600.0, 500.0),
+            (0.0, -500.0)
+        );
+        assert_eq!(
+            compute_shift_horizontal_scroll(-50.0, -10.0, 0.0, f32::NAN, 500.0),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            compute_shift_horizontal_scroll(-50.0, -10.0, 200.0, -100.0, 0.0),
+            (-60.0, 0.0)
+        );
     }
 }

@@ -7,7 +7,9 @@ use gpui::*;
 use crate::components::tooltip::render_tooltip;
 pub use crate::theme::rgba_to_rgb24;
 use crate::theme::Theme;
-use crate::types::{DraggedFilterRule, DropPosition, FilterDropTarget, FilterPanelPosition};
+use crate::types::{
+    DraggedFilterRule, DropPosition, FilterDropTarget, FilterPanelPosition, InputFocusTarget,
+};
 use crate::workspace::{compute_drop_target_index, LogAnalysisWorkspace};
 
 /// Filters `rules` by `raw_query` using `.trim().to_lowercase()`, matching the DnD filter gate.
@@ -480,6 +482,13 @@ fn render_filter_rule_search_box(
                 .flex_1()
                 .min_w_0()
                 .h_full()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.input_focus = InputFocusTarget::FilterRuleSearch;
+                        window.focus(&this.filter_rule_input.read(cx).focus_handle);
+                    }),
+                )
                 .child(workspace.filter_rule_input.clone()),
         )
         .children(if !workspace.filter_search_query.is_empty() {
