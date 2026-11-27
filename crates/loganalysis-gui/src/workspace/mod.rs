@@ -175,10 +175,12 @@ pub struct LogAnalysisWorkspace {
     pub(crate) is_command_palette_open: bool,
     pub(crate) palette_input: Entity<TextInput>,
     pub(crate) palette_selected_index: usize,
+    pub(crate) palette_scroll_handle: ScrollHandle,
 
     // Bookmark state
     pub(crate) bookmarks: BookmarkController,
     pub(crate) note_input: Entity<TextInput>,
+    pub(crate) bookmark_drawer_scroll_handle: ScrollHandle,
 
     // Split View state
     pub(crate) split_view: SplitViewController,
@@ -459,6 +461,7 @@ impl LogAnalysisWorkspace {
                 }
                 TextInputEvent::Change => {
                     this.palette_selected_index = 0;
+                    this.palette_scroll_handle.scroll_to_item(0);
                     cx.notify();
                 }
             },
@@ -562,8 +565,10 @@ impl LogAnalysisWorkspace {
             is_command_palette_open: false,
             palette_input,
             palette_selected_index: 0,
+            palette_scroll_handle: ScrollHandle::new(),
             bookmarks: BookmarkController::new(),
             note_input,
+            bookmark_drawer_scroll_handle: ScrollHandle::new(),
 
             split_view,
             secondary_filter_cancel_gen: Arc::new(AtomicU64::new(0)),
@@ -1045,13 +1050,23 @@ impl LogAnalysisWorkspace {
             ModalKeyLayer::CommandPalette => {}
             ModalKeyLayer::BookmarkDrawer => {
                 if key == "up" {
-                    if self.bookmarks.drawer_selected_index > 0 {
-                        self.bookmarks.drawer_selected_index -= 1;
+                    if let Some(next) = crate::modals::command_palette::step_list_selection(
+                        self.bookmarks.drawer_selected_index,
+                        self.bookmarks.len(),
+                        false,
+                    ) {
+                        self.bookmarks.drawer_selected_index = next;
+                        self.bookmark_drawer_scroll_handle.scroll_to_item(next);
                         cx.notify();
                     }
                 } else if key == "down" {
-                    if self.bookmarks.drawer_selected_index + 1 < self.bookmarks.len() {
-                        self.bookmarks.drawer_selected_index += 1;
+                    if let Some(next) = crate::modals::command_palette::step_list_selection(
+                        self.bookmarks.drawer_selected_index,
+                        self.bookmarks.len(),
+                        true,
+                    ) {
+                        self.bookmarks.drawer_selected_index = next;
+                        self.bookmark_drawer_scroll_handle.scroll_to_item(next);
                         cx.notify();
                     }
                 } else if key == "enter" {
@@ -1078,6 +1093,10 @@ impl LogAnalysisWorkspace {
                                 self.bookmarks.drawer_selected_index,
                                 self.bookmarks.len(),
                             );
+                        if !self.bookmarks.is_empty() {
+                            self.bookmark_drawer_scroll_handle
+                                .scroll_to_item(self.bookmarks.drawer_selected_index);
+                        }
                         self.status_text = format!("Removed bookmark on line {line_num}").into();
                         cx.notify();
                     }

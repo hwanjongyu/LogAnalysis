@@ -62,8 +62,8 @@ cat << 'EOF' > "${APPDIR}/AppRun"
 #!/bin/sh
 SELF=$(readlink -f "$0")
 HERE=${SELF%/*}
-export PATH="${HERE}/usr/bin:${PATH}"
-export LD_LIBRARY_PATH="${HERE}/usr/lib:${LD_LIBRARY_PATH}"
+export PATH="${HERE}/usr/bin${PATH:+:${PATH}}"
+export LD_LIBRARY_PATH="${HERE}/usr/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 exec "${HERE}/usr/bin/loganalysis" "$@"
 EOF
 chmod 755 "${APPDIR}/AppRun"

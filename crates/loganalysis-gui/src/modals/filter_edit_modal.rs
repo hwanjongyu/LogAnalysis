@@ -336,6 +336,7 @@ fn render_pattern_field(
     cx: &mut Context<LogAnalysisWorkspace>,
 ) -> AnyElement {
     let theme = workspace.theme;
+    let pattern_error = workspace.filter_edit_modal.pattern_error.as_deref();
     div()
         .relative()
         .w_full()
@@ -357,7 +358,9 @@ fn render_pattern_field(
                 .py(px(8.0))
                 .bg(theme.bg_dark)
                 .border_1()
-                .border_color(if is_modal_focused {
+                .border_color(if pattern_error.is_some() {
+                    theme.error_red
+                } else if is_modal_focused {
                     theme.accent
                 } else {
                     theme.border
@@ -399,6 +402,7 @@ fn render_pattern_field(
                             .hover(move |s| s.text_color(theme.text_primary).bg(theme.btn_hover))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, window, cx| {
+                                this.filter_edit_modal.pattern_error = None;
                                 this.modal_pattern_input.update(cx, |input, cx| {
                                     input.clear(cx);
                                 });
@@ -413,6 +417,15 @@ fn render_pattern_field(
                     None
                 }),
         )
+        .when_some(pattern_error, |parent, err| {
+            parent.child(
+                div()
+                    .id("modal-pattern-error")
+                    .text_size(px(11.0))
+                    .text_color(theme.error_red)
+                    .child(err.to_string()),
+            )
+        })
         .children(suggestion_dropdown)
         .into_any_element()
 }
@@ -778,6 +791,7 @@ pub fn render_filter_edit_modal(
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.filter_edit_modal.is_regex =
                                             !this.filter_edit_modal.is_regex;
+                                        this.filter_edit_modal.pattern_error = None;
                                         this.input_focus = InputFocusTarget::ModalPattern;
                                         window.focus(&this.modal_pattern_input.read(cx).focus_handle);
                                         cx.stop_propagation();
@@ -814,6 +828,7 @@ pub fn render_filter_edit_modal(
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.filter_edit_modal.is_case_sensitive =
                                             !this.filter_edit_modal.is_case_sensitive;
+                                        this.filter_edit_modal.pattern_error = None;
                                         this.input_focus = InputFocusTarget::ModalPattern;
                                         window.focus(&this.modal_pattern_input.read(cx).focus_handle);
                                         cx.stop_propagation();
@@ -1196,6 +1211,7 @@ pub fn render_filter_edit_modal(
                                                             false;
                                                         this.filter_edit_modal.suggestion_index =
                                                             None;
+                                                        this.filter_edit_modal.pattern_error = None;
                                                         this.modal_pattern_input.update(
                                                             cx,
                                                             |input, cx| {

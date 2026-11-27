@@ -252,6 +252,16 @@ pub fn remap_index_after_move(tracked_idx: usize, from_idx: usize, to_idx: usize
     }
 }
 
+fn reset_modal_transient_fields(modal: &mut FilterEditState) {
+    modal.bg_hex_invalid = false;
+    modal.fg_hex_invalid = false;
+    modal.programmatic_bg_hex = None;
+    modal.programmatic_fg_hex = None;
+    modal.pattern_error = None;
+    modal.suggestions_open = false;
+    modal.suggestion_index = None;
+}
+
 /// Updates `FilterEditState::editing_index` when rule at `deleted_idx` is removed.
 /// Returns `true` if the currently edited rule was deleted and the modal was closed
 /// (caller should reset `input_focus = InputFocusTarget::None`).
@@ -263,10 +273,7 @@ pub fn remap_editing_index_on_delete(modal: &mut FilterEditState, deleted_idx: u
         Some(ed) if ed == deleted_idx => {
             modal.is_open = false;
             modal.editing_index = None;
-            modal.bg_hex_invalid = false;
-            modal.fg_hex_invalid = false;
-            modal.programmatic_bg_hex = None;
-            modal.programmatic_fg_hex = None;
+            reset_modal_transient_fields(modal);
             true
         }
         Some(ed) if ed > deleted_idx => {
@@ -476,12 +483,7 @@ impl LogAnalysisWorkspace {
         }
         self.filter_edit_modal.is_open = false;
         self.filter_edit_modal.editing_index = None;
-        self.filter_edit_modal.bg_hex_invalid = false;
-        self.filter_edit_modal.fg_hex_invalid = false;
-        self.filter_edit_modal.programmatic_bg_hex = None;
-        self.filter_edit_modal.programmatic_fg_hex = None;
-        self.filter_edit_modal.suggestions_open = false;
-        self.filter_edit_modal.suggestion_index = None;
+        reset_modal_transient_fields(&mut self.filter_edit_modal);
         if matches!(
             self.input_focus,
             InputFocusTarget::ModalPattern
@@ -695,12 +697,7 @@ impl LogAnalysisWorkspace {
     /// Closes filter edit modal
     pub fn close_filter_modal(&mut self, cx: &mut Context<Self>) {
         self.filter_edit_modal.is_open = false;
-        self.filter_edit_modal.bg_hex_invalid = false;
-        self.filter_edit_modal.fg_hex_invalid = false;
-        self.filter_edit_modal.programmatic_bg_hex = None;
-        self.filter_edit_modal.programmatic_fg_hex = None;
-        self.filter_edit_modal.suggestions_open = false;
-        self.filter_edit_modal.suggestion_index = None;
+        reset_modal_transient_fields(&mut self.filter_edit_modal);
         self.input_focus = InputFocusTarget::None;
         cx.notify();
     }
@@ -717,10 +714,14 @@ impl LogAnalysisWorkspace {
             self.filter_edit_modal.is_regex,
             self.filter_edit_modal.is_case_sensitive,
         ) {
+            self.filter_edit_modal.pattern_error = Some(err.clone());
+            self.filter_edit_modal.suggestions_open = false;
+            self.filter_edit_modal.suggestion_index = None;
             self.status_text = err.into();
             cx.notify();
             return;
         }
+        self.filter_edit_modal.pattern_error = None;
 
         let bg_hex_text = self.modal_bg_hex_input.read(cx).text();
         let bg_hex_err = validate_modal_hex_field(&bg_hex_text, true)
@@ -790,12 +791,7 @@ impl LogAnalysisWorkspace {
                 tab.filters.push(new_rule);
             }
             self.filter_edit_modal.is_open = false;
-            self.filter_edit_modal.bg_hex_invalid = false;
-            self.filter_edit_modal.fg_hex_invalid = false;
-            self.filter_edit_modal.programmatic_bg_hex = None;
-            self.filter_edit_modal.programmatic_fg_hex = None;
-            self.filter_edit_modal.suggestions_open = false;
-            self.filter_edit_modal.suggestion_index = None;
+            reset_modal_transient_fields(&mut self.filter_edit_modal);
             self.input_focus = InputFocusTarget::None;
             self.record_pattern_history(&hist_pattern, hist_regex, hist_case, cx);
             self.mark_filter_tabs_modified();
@@ -1745,5 +1741,39 @@ mod tests {
         assert!(!should_mark_profile_clean(4, 3, 2, 2));
         assert!(!should_mark_profile_clean(3, 3, 3, 2));
         assert!(!should_mark_profile_clean(4, 3, 3, 2));
+    }
+
+    #[test]
+    fn test_filter_edit_state_pattern_error_default_remap_and_validation() {
+        use super::{remap_editing_index_on_delete, validate_filter_pattern};
+        use crate::types::FilterEditState;
+
+        let default_state = FilterEditState::default();
+        assert_eq!(default_state.pattern_error, None);
+
+        // Deleting a non-edited rule preserves pattern_error
+        let mut modal_other = FilterEditState {
+            is_open: true,
+            editing_index: Some(2),
+            pattern_error: Some("Invalid regex".to_string()),
+            ..Default::default()
+        };
+        assert!(!remap_editing_index_on_delete(&mut modal_other, 0));
+        assert_eq!(modal_other.editing_index, Some(1));
+        assert_eq!(modal_other.pattern_error.as_deref(), Some("Invalid regex"));
+
+        // Deleting the currently edited rule closes modal and clears pattern_error
+        assert!(remap_editing_index_on_delete(&mut modal_other, 1));
+        assert!(!modal_other.is_open);
+        assert_eq!(modal_other.pattern_error, None);
+
+        // Validation error messages & acceptance
+        assert!(validate_filter_pattern("", false, false).is_err());
+        let unclosed = validate_filter_pattern("[unclosed", true, true).unwrap_err();
+        assert!(!unclosed.is_empty());
+        assert!(validate_filter_pattern("(?=(a+)+)b", true, true).is_err());
+        assert!(validate_filter_pattern("(?=a{300})b", true, true).is_err());
+        assert!(validate_filter_pattern(r"ERROR\[\d+\]", true, true).is_ok());
+        assert!(validate_filter_pattern("ERROR", false, false).is_ok());
     }
 }

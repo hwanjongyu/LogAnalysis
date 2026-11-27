@@ -44,6 +44,8 @@ pub struct FilterEditState {
     pub suggestion_index: Option<usize>,
     /// Text last set programmatically (modal open / suggestion pick); changes equal to it do not reopen the dropdown.
     pub programmatic_text: Option<String>,
+    /// Inline validation error message for the modal pattern / regex input, if any.
+    pub pattern_error: Option<String>,
 }
 
 /// Sub-state for Dual-Pane Split View and Lockstep Correlation.

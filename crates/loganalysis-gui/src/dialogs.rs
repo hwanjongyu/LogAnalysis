@@ -99,6 +99,25 @@ pub fn get_active_x11_window_id() -> Option<std::os::raw::c_ulong> {
     )
 }
 
+/// Returns `true` when GPUI's Linux backend is actively targeting Wayland
+/// (`WAYLAND_DISPLAY` is non-empty and `ZED_HEADLESS` is unset), matching
+/// `gpui::guess_compositor() == "Wayland"`.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+#[inline]
+pub(crate) fn is_wayland_display_active() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var_os("ZED_HEADLESS").is_none()
+            && std::env::var_os("WAYLAND_DISPLAY")
+                .map(|v| !v.is_empty())
+                .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 /// Returns `true` when running inside a Linux Wayland session (`WAYLAND_DISPLAY` is non-empty
 /// or `XDG_SESSION_TYPE` equals `"wayland"` case-insensitively).
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
@@ -131,7 +150,7 @@ pub(crate) fn is_wayland_session() -> bool {
 pub fn attach_dialog_parent(mut dialog: rfd::AsyncFileDialog, parent: Option<&Window>) -> rfd::AsyncFileDialog {
     #[cfg(target_os = "linux")]
     {
-        if is_wayland_session() {
+        if is_wayland_display_active() {
             if let Some(w) = parent {
                 dialog = dialog.set_parent(w);
             }
@@ -165,7 +184,7 @@ pub fn attach_dialog_parent(mut dialog: rfd::AsyncFileDialog, parent: Option<&Wi
 pub fn is_x11_session() -> bool {
     #[cfg(target_os = "linux")]
     {
-        !is_wayland_session()
+        !is_wayland_display_active()
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -178,7 +197,7 @@ pub fn attach_dialog_x11_id(dialog: rfd::AsyncFileDialog, xid: Option<std::os::r
     #[cfg(target_os = "linux")]
     {
         let mut dialog = dialog;
-        if let Some(id) = xid {
+        if let Some(id) = xid.filter(|&id| id != 0) {
             let handle = CustomX11WindowHandle(id);
             dialog = dialog.set_parent(&handle);
         }
@@ -473,6 +492,7 @@ mod tests {
         struct WaylandRestoreGuard {
             wayland_display: Option<std::ffi::OsString>,
             xdg_session_type: Option<std::ffi::OsString>,
+            zed_headless: Option<std::ffi::OsString>,
         }
         impl Drop for WaylandRestoreGuard {
             fn drop(&mut self) {
@@ -484,6 +504,10 @@ mod tests {
                     Some(v) => std::env::set_var("XDG_SESSION_TYPE", v),
                     None => std::env::remove_var("XDG_SESSION_TYPE"),
                 }
+                match &self.zed_headless {
+                    Some(v) => std::env::set_var("ZED_HEADLESS", v),
+                    None => std::env::remove_var("ZED_HEADLESS"),
+                }
             }
         }
 
@@ -493,18 +517,16 @@ mod tests {
         let _restore = WaylandRestoreGuard {
             wayland_display: std::env::var_os("WAYLAND_DISPLAY"),
             xdg_session_type: std::env::var_os("XDG_SESSION_TYPE"),
+            zed_headless: std::env::var_os("ZED_HEADLESS"),
         };
 
-        // 1. X11 env (WAYLAND_DISPLAY unset, XDG_SESSION_TYPE=x11): prepare_dialog_with_parent defers attachment cleanly
+        // 1. X11 env (WAYLAND_DISPLAY unset, XDG_SESSION_TYPE=x11, ZED_HEADLESS unset)
         std::env::remove_var("WAYLAND_DISPLAY");
         std::env::set_var("XDG_SESSION_TYPE", "x11");
-        if cfg!(target_os = "linux") {
-            assert!(is_x11_session());
-            assert!(!is_wayland_session());
-        } else {
-            assert!(!is_x11_session());
-            assert!(!is_wayland_session());
-        }
+        std::env::remove_var("ZED_HEADLESS");
+        assert_eq!(is_x11_session(), cfg!(target_os = "linux"));
+        assert!(!is_wayland_display_active());
+        assert!(!is_wayland_session());
         let _ = prepare_dialog_with_parent(build_open_log_dialog_base(), None);
         let _ = prepare_dialog_with_parent(build_save_filters_dialog_base(), None);
         let _ = prepare_dialog_with_parent(build_load_filters_dialog_base(), None);
@@ -513,9 +535,11 @@ mod tests {
             None,
         );
 
-        // 2. Wayland env via WAYLAND_DISPLAY: synchronous attach branch handles None parent safely
+        // 2. Wayland env via WAYLAND_DISPLAY with ZED_HEADLESS unset
         std::env::set_var("WAYLAND_DISPLAY", "wayland-0");
+        std::env::remove_var("ZED_HEADLESS");
         assert!(!is_x11_session());
+        assert_eq!(is_wayland_display_active(), cfg!(target_os = "linux"));
         assert_eq!(is_wayland_session(), cfg!(target_os = "linux"));
         let _ = prepare_dialog_with_parent(build_open_log_dialog_base(), None);
         let _ = prepare_dialog_with_parent(build_save_filters_dialog_base(), None);
@@ -525,10 +549,39 @@ mod tests {
             None,
         );
 
-        // 3. Wayland env via XDG_SESSION_TYPE=wayland alone (WAYLAND_DISPLAY unset)
+        // 3. Forced X11 / XWayland with WAYLAND_DISPLAY unset & XDG_SESSION_TYPE=wayland
         std::env::remove_var("WAYLAND_DISPLAY");
         std::env::set_var("XDG_SESSION_TYPE", "wayland");
-        assert!(!is_x11_session());
+        std::env::remove_var("ZED_HEADLESS");
+        assert_eq!(is_x11_session(), cfg!(target_os = "linux"));
+        assert!(!is_wayland_display_active());
         assert_eq!(is_wayland_session(), cfg!(target_os = "linux"));
+        let _ = prepare_dialog_with_parent(build_open_log_dialog_base(), None);
+
+        // 3b. Forced X11 with empty WAYLAND_DISPLAY="" & XDG_SESSION_TYPE=wayland
+        std::env::set_var("WAYLAND_DISPLAY", "");
+        std::env::set_var("XDG_SESSION_TYPE", "wayland");
+        std::env::remove_var("ZED_HEADLESS");
+        assert!(!is_wayland_display_active());
+        assert_eq!(is_x11_session(), cfg!(target_os = "linux"));
+
+        // 4. WAYLAND_DISPLAY=wayland-0 with ZED_HEADLESS=1 or ZED_HEADLESS="" (GPUI falls back off Wayland)
+        std::env::set_var("WAYLAND_DISPLAY", "wayland-0");
+        std::env::set_var("ZED_HEADLESS", "1");
+        assert!(!is_wayland_display_active());
+        assert_eq!(is_x11_session(), cfg!(target_os = "linux"));
+        let _ = prepare_dialog_with_parent(build_open_log_dialog_base(), None);
+
+        std::env::set_var("ZED_HEADLESS", "");
+        assert!(!is_wayland_display_active());
+        assert_eq!(is_x11_session(), cfg!(target_os = "linux"));
+        let _ = prepare_dialog_with_parent(build_open_log_dialog_base(), None);
+    }
+
+    #[test]
+    fn test_attach_dialog_x11_id_filters_zero_xid() {
+        assert_eq!(parse_x11_window_id(Some("0")), None);
+        let _dlg = attach_dialog_x11_id(build_open_log_dialog_base(), Some(0));
+        let _dlg_none = attach_dialog_x11_id(build_open_log_dialog_base(), None);
     }
 }

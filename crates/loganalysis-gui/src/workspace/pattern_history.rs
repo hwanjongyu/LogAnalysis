@@ -395,6 +395,7 @@ impl LogAnalysisWorkspace {
         self.filter_edit_modal.is_case_sensitive = entry.case_sensitive;
         self.filter_edit_modal.suggestions_open = false;
         self.filter_edit_modal.suggestion_index = None;
+        self.filter_edit_modal.pattern_error = None;
         self.filter_edit_modal.programmatic_text = Some(entry.pattern.clone());
         let text = entry.pattern.clone();
         self.modal_pattern_input
@@ -432,6 +433,7 @@ impl LogAnalysisWorkspace {
             return;
         }
         self.filter_edit_modal.programmatic_text = None;
+        self.filter_edit_modal.pattern_error = None;
         self.filter_edit_modal.suggestions_open = true;
         self.filter_edit_modal.suggestion_index = None;
         cx.notify();

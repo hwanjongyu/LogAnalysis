@@ -213,6 +213,7 @@ impl LogAnalysisWorkspace {
         self.bookmarks.is_drawer_open = !self.bookmarks.is_drawer_open;
         if self.bookmarks.is_drawer_open {
             self.bookmarks.drawer_selected_index = 0;
+            self.bookmark_drawer_scroll_handle.scroll_to_item(0);
             self.is_command_palette_open = false;
             self.bookmarks.is_note_modal_open = false;
             self.is_update_modal_open = false;

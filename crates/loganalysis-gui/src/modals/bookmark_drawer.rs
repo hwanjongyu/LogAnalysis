@@ -61,6 +61,7 @@ pub fn render_bookmark_drawer(
             .w_full()
             .flex_1()
             .overflow_y_scroll()
+            .track_scroll(&workspace.bookmark_drawer_scroll_handle)
             .flex()
             .flex_col()
             .children(bookmarks.iter().enumerate().map(|(idx, b)| {
@@ -179,6 +180,11 @@ pub fn render_bookmark_drawer(
                                                         this.bookmarks.drawer_selected_index,
                                                         this.bookmarks.len(),
                                                     );
+                                                if !this.bookmarks.is_empty() {
+                                                    this.bookmark_drawer_scroll_handle.scroll_to_item(
+                                                        this.bookmarks.drawer_selected_index,
+                                                    );
+                                                }
                                                 this.status_text =
                                                     format!("Removed bookmark on line {b_line_num}").into();
                                                 cx.notify();
@@ -357,6 +363,8 @@ pub fn render_bookmark_drawer(
 #[cfg(test)]
 mod tests {
     use super::clamp_drawer_selected_index;
+    use crate::modals::command_palette::step_list_selection;
+    use gpui::{Point, ScrollHandle};
 
     #[test]
     fn test_clamp_drawer_selected_index() {
@@ -364,5 +372,22 @@ mod tests {
         assert_eq!(clamp_drawer_selected_index(0, 0), 0);
         assert_eq!(clamp_drawer_selected_index(3, 2), 1);
         assert_eq!(clamp_drawer_selected_index(1, 3), 1);
+    }
+
+    #[test]
+    fn test_bookmark_drawer_step_navigation_and_scroll_handle_safety() {
+        assert_eq!(step_list_selection(0, 0, false), None);
+        assert_eq!(step_list_selection(0, 0, true), None);
+        assert_eq!(step_list_selection(0, 4, false), None);
+        assert_eq!(step_list_selection(3, 4, true), None);
+        assert_eq!(step_list_selection(1, 4, false), Some(0));
+        assert_eq!(step_list_selection(1, 4, true), Some(2));
+
+        let handle = ScrollHandle::new();
+        handle.scroll_to_item(0);
+        handle.scroll_to_item(25);
+        handle.scroll_to_item(usize::MAX);
+        assert_eq!(handle.bounds_for_item(0), None);
+        assert_eq!(handle.offset(), Point::default());
     }
 }

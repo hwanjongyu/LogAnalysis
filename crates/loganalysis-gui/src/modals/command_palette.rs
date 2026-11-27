@@ -3,6 +3,18 @@ use gpui::*;
 
 use crate::workspace::LogAnalysisWorkspace;
 
+/// Steps a 0-based list selection index forward (`down`) or backward (`up`) within `0..len`.
+pub(crate) fn step_list_selection(current: usize, len: usize, forward: bool) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    if forward {
+        (current + 1 < len).then_some(current + 1)
+    } else {
+        (current > 0).then(|| current.min(len) - 1)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaletteCommandId {
     OpenFile,
@@ -408,6 +420,7 @@ pub fn render_command_palette(
             .max_h(px(380.0))
             .bg(theme.bg_card)
             .overflow_y_scroll()
+            .track_scroll(&workspace.palette_scroll_handle)
             .children(commands.iter().enumerate().map(|(idx, cmd)| {
                 let is_selected = idx == selected_idx;
                 let cmd_id = cmd.id;
@@ -533,16 +546,28 @@ pub fn render_command_palette(
                             this.close_command_palette(cx);
                             cx.stop_propagation();
                         } else if event.keystroke.key == "up" {
-                            if this.palette_selected_index > 0 {
-                                this.palette_selected_index -= 1;
+                            let query = this.palette_input.read(cx).text().to_string();
+                            let matches_len = this.get_filtered_palette_commands(&query).len();
+                            if let Some(next) = step_list_selection(
+                                this.palette_selected_index,
+                                matches_len,
+                                false,
+                            ) {
+                                this.palette_selected_index = next;
+                                this.palette_scroll_handle.scroll_to_item(next);
                                 cx.notify();
                             }
                             cx.stop_propagation();
                         } else if event.keystroke.key == "down" {
                             let query = this.palette_input.read(cx).text().to_string();
                             let matches = this.get_filtered_palette_commands(&query);
-                            if this.palette_selected_index + 1 < matches.len() {
-                                this.palette_selected_index += 1;
+                            if let Some(next) = step_list_selection(
+                                this.palette_selected_index,
+                                matches.len(),
+                                true,
+                            ) {
+                                this.palette_selected_index = next;
+                                this.palette_scroll_handle.scroll_to_item(next);
                                 cx.notify();
                             }
                             cx.stop_propagation();
@@ -602,4 +627,34 @@ pub fn render_command_palette(
                     ),
             ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::step_list_selection;
+    use gpui::{Point, ScrollHandle};
+
+    #[test]
+    fn test_step_list_selection_navigation_bounds() {
+        assert_eq!(step_list_selection(0, 0, false), None);
+        assert_eq!(step_list_selection(0, 0, true), None);
+        assert_eq!(step_list_selection(0, 3, false), None);
+        assert_eq!(step_list_selection(2, 3, true), None);
+        assert_eq!(step_list_selection(0, 3, true), Some(1));
+        assert_eq!(step_list_selection(1, 3, true), Some(2));
+        assert_eq!(step_list_selection(2, 3, false), Some(1));
+        assert_eq!(step_list_selection(1, 3, false), Some(0));
+        assert_eq!(step_list_selection(5, 3, false), Some(2));
+        assert_eq!(step_list_selection(5, 3, true), None);
+    }
+
+    #[test]
+    fn test_palette_scroll_handle_unpainted_safety() {
+        let handle = ScrollHandle::new();
+        handle.scroll_to_item(0);
+        handle.scroll_to_item(25);
+        handle.scroll_to_item(usize::MAX);
+        assert_eq!(handle.bounds_for_item(0), None);
+        assert_eq!(handle.offset(), Point::default());
+    }
 }

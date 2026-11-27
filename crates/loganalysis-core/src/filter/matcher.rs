@@ -10,6 +10,39 @@ pub const FANCY_REGEX_BACKTRACK_LIMIT: usize = 4_096;
 /// Maximum compilation size limit for standard regex DFA tables (2MB) to prevent memory exhaustion.
 pub const REGEX_DFA_SIZE_LIMIT: usize = 2 * 1024 * 1024;
 
+/// Maximum lower or finite upper bound permitted for any single repetition in `fancy_regex`.
+pub const MAX_FANCY_REPEAT_COUNT: usize = 256;
+
+/// Returns `true` if `expr` contains a repetition whose lower bound or finite upper bound
+/// exceeds [`MAX_FANCY_REPEAT_COUNT`].
+pub fn has_excessive_bounded_repeat(expr: &fancy_regex::Expr) -> bool {
+    match expr {
+        fancy_regex::Expr::Repeat { child, lo, hi, .. } => {
+            if *lo > MAX_FANCY_REPEAT_COUNT || (*hi != usize::MAX && *hi > MAX_FANCY_REPEAT_COUNT)
+            {
+                return true;
+            }
+            has_excessive_bounded_repeat(child)
+        }
+        fancy_regex::Expr::Group(child)
+        | fancy_regex::Expr::LookAround(child, _)
+        | fancy_regex::Expr::AtomicGroup(child) => has_excessive_bounded_repeat(child),
+        fancy_regex::Expr::Concat(children) | fancy_regex::Expr::Alt(children) => {
+            children.iter().any(has_excessive_bounded_repeat)
+        }
+        fancy_regex::Expr::Conditional {
+            condition,
+            true_branch,
+            false_branch,
+        } => {
+            has_excessive_bounded_repeat(condition)
+                || has_excessive_bounded_repeat(true_branch)
+                || has_excessive_bounded_repeat(false_branch)
+        }
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy)]
 enum RepeatState {
     None,
@@ -45,6 +78,12 @@ fn has_nested_repetition_with_state(expr: &fancy_regex::Expr, state: RepeatState
                     };
                     if next_mult > 64 {
                         return true;
+                    }
+                    if *lo != *hi {
+                        let choices = hi.saturating_sub(*lo).saturating_add(1);
+                        if choices.saturating_pow(mult as u32) > 64 {
+                            return true;
+                        }
                     }
                     let next_state = if *lo == *hi {
                         RepeatState::FixedOuter { mult: next_mult }
@@ -87,14 +126,75 @@ pub fn has_nested_repetition(expr: &fancy_regex::Expr, in_repeat: bool) -> bool 
     has_nested_repetition_with_state(expr, initial)
 }
 
-/// Extracts non-empty case-sensitive literals that MUST appear in any matching line
-/// according to the `fancy_regex::Expr` AST. Used as a SIMD pre-filter before running
+/// Pre-filter literal that must appear in every line matched by a `FancyRegex`.
+#[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
+pub enum RequiredLiteral {
+    Sensitive(memchr::memmem::Finder<'static>),
+    AsciiInsensitive(Vec<u8>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum RawRequiredLiteral {
+    Sensitive(Vec<u8>),
+    AsciiInsensitive(Vec<u8>),
+}
+
+#[inline]
+fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.len() < needle_lower.len() {
+        return false;
+    }
+    haystack.windows(needle_lower.len()).any(|window| {
+        window
+            .iter()
+            .zip(needle_lower.iter())
+            .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+    })
+}
+
+impl RequiredLiteral {
+    #[inline]
+    fn matches(&self, haystack: &[u8]) -> bool {
+        match self {
+            Self::Sensitive(finder) => finder.find(haystack).is_some(),
+            Self::AsciiInsensitive(needle_lower) => contains_ascii_ci(haystack, needle_lower),
+        }
+    }
+}
+
+/// Extracts non-empty case-sensitive or ASCII case-insensitive literals that MUST appear in any
+/// matching line according to the `fancy_regex::Expr` AST. Used as a pre-filter before running
 /// backtracking evaluation so guaranteed non-matches short-circuit in $O(n)$ time.
-fn extract_required_literals(expr: &fancy_regex::Expr, out: &mut Vec<Vec<u8>>) {
+fn extract_required_literals(expr: &fancy_regex::Expr, out: &mut Vec<RawRequiredLiteral>) {
+    fn flush_pending(
+        pending: &mut Option<(bool, Vec<u8>)>,
+        out: &mut Vec<RawRequiredLiteral>,
+    ) {
+        if let Some((casei, bytes)) = pending.take() {
+            if !bytes.is_empty() {
+                if casei {
+                    out.push(RawRequiredLiteral::AsciiInsensitive(bytes));
+                } else {
+                    out.push(RawRequiredLiteral::Sensitive(bytes));
+                }
+            }
+        }
+    }
+
     match expr {
         fancy_regex::Expr::Literal { val, casei } => {
-            if !*casei && !val.is_empty() {
-                out.push(val.as_bytes().to_vec());
+            if !val.is_empty() {
+                if !*casei {
+                    out.push(RawRequiredLiteral::Sensitive(val.as_bytes().to_vec()));
+                } else if val.is_ascii() {
+                    out.push(RawRequiredLiteral::AsciiInsensitive(
+                        val.bytes().map(|b| b.to_ascii_lowercase()).collect(),
+                    ));
+                }
             }
         }
         fancy_regex::Expr::Group(child) | fancy_regex::Expr::AtomicGroup(child) => {
@@ -107,9 +207,35 @@ fn extract_required_literals(expr: &fancy_regex::Expr, out: &mut Vec<Vec<u8>>) {
             extract_required_literals(child, out);
         }
         fancy_regex::Expr::Concat(children) => {
+            let mut pending: Option<(bool, Vec<u8>)> = None;
             for c in children {
+                if let fancy_regex::Expr::Literal { val, casei } = c {
+                    if !val.is_empty() && (!*casei || val.is_ascii()) {
+                        match &mut pending {
+                            Some((pending_casei, buf)) if *pending_casei == *casei => {
+                                if *casei {
+                                    buf.extend(val.bytes().map(|b| b.to_ascii_lowercase()));
+                                } else {
+                                    buf.extend_from_slice(val.as_bytes());
+                                }
+                            }
+                            _ => {
+                                flush_pending(&mut pending, out);
+                                let buf = if *casei {
+                                    val.bytes().map(|b| b.to_ascii_lowercase()).collect()
+                                } else {
+                                    val.as_bytes().to_vec()
+                                };
+                                pending = Some((*casei, buf));
+                            }
+                        }
+                        continue;
+                    }
+                }
+                flush_pending(&mut pending, out);
                 extract_required_literals(c, out);
             }
+            flush_pending(&mut pending, out);
         }
         fancy_regex::Expr::Repeat { child, lo, .. } if *lo >= 1 => {
             extract_required_literals(child, out);
@@ -134,7 +260,7 @@ pub enum CompiledMatcher {
     /// Fancy regex fallback for lookaround / backreferences
     FancyRegex {
         re: fancy_regex::Regex,
-        required_literals: Vec<memchr::memmem::Finder<'static>>,
+        required_literals: Vec<RequiredLiteral>,
     },
 }
 
@@ -177,9 +303,15 @@ impl CompiledMatcher {
                         format!("(?i){}", text)
                     };
 
-                    // Static AST analysis: reject nested unbounded repetitions (ReDoS prevention)
+                    // Static AST analysis: reject excessive bounded repeats & nested repetitions (ReDoS prevention)
                     let mut raw_literals = Vec::new();
                     if let Ok(tree) = fancy_regex::Expr::parse_tree(&pattern) {
+                        if has_excessive_bounded_repeat(&tree.expr) {
+                            return Err(FilterError::InvalidRegex(
+                                "Excessive bounded repetition rejected (ReDoS protection)"
+                                    .to_string(),
+                            ));
+                        }
                         if has_nested_repetition(&tree.expr, false) {
                             return Err(FilterError::InvalidRegex(
                                 "Catastrophic backtracking expression rejected (ReDoS protection)"
@@ -193,7 +325,14 @@ impl CompiledMatcher {
                     let required_literals = raw_literals
                         .into_iter()
                         .take(4)
-                        .map(|lit| memchr::memmem::Finder::new(&lit).into_owned())
+                        .map(|lit| match lit {
+                            RawRequiredLiteral::Sensitive(bytes) => RequiredLiteral::Sensitive(
+                                memchr::memmem::Finder::new(&bytes).into_owned(),
+                            ),
+                            RawRequiredLiteral::AsciiInsensitive(bytes) => {
+                                RequiredLiteral::AsciiInsensitive(bytes)
+                            }
+                        })
                         .collect();
 
                     let mut fancy_builder = fancy_regex::RegexBuilder::new(&pattern);
@@ -242,20 +381,7 @@ impl CompiledMatcher {
     pub fn matches(&self, raw_line: &[u8]) -> bool {
         match self {
             Self::LiteralCaseSensitive { finder, .. } => finder.find(raw_line).is_some(),
-            Self::LiteralAsciiInsensitive(needle) => {
-                if needle.is_empty() {
-                    return true;
-                }
-                if raw_line.len() < needle.len() {
-                    return false;
-                }
-                raw_line.windows(needle.len()).any(|window| {
-                    window
-                        .iter()
-                        .zip(needle.iter())
-                        .all(|(&a, &b)| a.to_ascii_lowercase() == b)
-                })
-            }
+            Self::LiteralAsciiInsensitive(needle) => contains_ascii_ci(raw_line, needle),
             Self::LiteralUnicodeInsensitive(needle_lower) => {
                 if needle_lower.is_empty() {
                     return true;
@@ -270,10 +396,7 @@ impl CompiledMatcher {
                 re,
                 required_literals,
             } => {
-                if !required_literals
-                    .iter()
-                    .all(|finder| finder.find(raw_line).is_some())
-                {
+                if !required_literals.iter().all(|lit| lit.matches(raw_line)) {
                     return false;
                 }
                 let match_result = if let Ok(s) = std::str::from_utf8(raw_line) {
@@ -397,7 +520,7 @@ impl CompiledMatcher {
             } => {
                 if !required_literals
                     .iter()
-                    .all(|finder| finder.find(text.as_bytes()).is_some())
+                    .all(|lit| lit.matches(text.as_bytes()))
                 {
                     return ranges;
                 }
@@ -1069,5 +1192,135 @@ mod tests {
             .collect();
         assert_eq!(got_large.as_slice(), expected_large.as_slice());
         assert_eq!(got_large.as_slice(), &[0, 3, 65, 68]);
+    }
+
+    #[test]
+    fn test_has_excessive_bounded_repeat_ast_and_compile_rejection() {
+        for pat in [
+            r"(?=a{257})b",
+            r"(?=a{1,257})b",
+            r"(?=a{257,})b",
+            r"(?=a{1,500})b",
+            r"(?=a{300,})b",
+            r"(?:a{257})(?=b)",
+        ] {
+            let tree = fancy_regex::Expr::parse_tree(pat).expect("pattern should parse");
+            assert!(
+                has_excessive_bounded_repeat(&tree.expr),
+                "Expected has_excessive_bounded_repeat == true for '{pat}'"
+            );
+            let res = CompiledMatcher::new(pat, true, true);
+            match res {
+                Err(FilterError::InvalidRegex(msg)) => {
+                    assert!(
+                        msg.contains("Excessive bounded repetition"),
+                        "Unexpected error message for '{pat}': {msg}"
+                    );
+                }
+                _ => panic!("Expected InvalidRegex for '{pat}'"),
+            }
+        }
+
+        for pat in [r"(?=a{256})b", r"(?=a{1,256})b", r"(?=a{2,})b"] {
+            let tree = fancy_regex::Expr::parse_tree(pat).expect("pattern should parse");
+            assert!(
+                !has_excessive_bounded_repeat(&tree.expr),
+                "Expected has_excessive_bounded_repeat == false for '{pat}'"
+            );
+            assert!(
+                CompiledMatcher::new(pat, true, true).is_ok(),
+                "Expected '{pat}' to compile cleanly"
+            );
+        }
+    }
+
+    #[test]
+    fn test_fixed_outer_variable_inner_combinatorial_guard() {
+        for pat in [r"(?=(?:a{0,3}){5}b)", r"(?=(?:a{1,2}){7}b)"] {
+            let tree = fancy_regex::Expr::parse_tree(pat).expect("pattern should parse");
+            assert!(
+                has_nested_repetition(&tree.expr, false),
+                "Expected has_nested_repetition == true for '{pat}'"
+            );
+            assert!(
+                matches!(
+                    CompiledMatcher::new(pat, true, true),
+                    Err(FilterError::InvalidRegex(_))
+                ),
+                "Expected compile rejection for '{pat}'"
+            );
+        }
+
+        let ipv4_lookahead = CompiledMatcher::new(r"(?=(?:\d{1,3}\.){3}\d{1,3})", true, true)
+            .expect("IPv4 lookahead should compile");
+        assert!(ipv4_lookahead.matches(b"10.0.0.1"));
+        assert!(!ipv4_lookahead.matches(b"10.0.1"));
+
+        let small_var_inner = CompiledMatcher::new(r"(?=(?:a{1,2}){3}b)", true, true)
+            .expect("small variable inner should compile");
+        assert!(small_var_inner.matches(b"aaab"));
+        assert!(!small_var_inner.matches(b"ab"));
+    }
+
+    #[test]
+    fn test_fancy_regex_required_literals_case_insensitive_ascii_and_cap() {
+        let matcher = CompiledMatcher::new(r"(?=.*ERROR)fatal", false, true)
+            .expect("case-insensitive lookahead should compile");
+        match &matcher {
+            CompiledMatcher::FancyRegex {
+                required_literals, ..
+            } => {
+                assert!(
+                    required_literals.iter().any(|lit| matches!(
+                        lit,
+                        RequiredLiteral::AsciiInsensitive(bytes) if bytes == b"error"
+                    )),
+                    "Expected AsciiInsensitive(b\"error\") pre-filter"
+                );
+                assert!(
+                    required_literals.iter().any(|lit| matches!(
+                        lit,
+                        RequiredLiteral::AsciiInsensitive(bytes) if bytes == b"fatal"
+                    )),
+                    "Expected AsciiInsensitive(b\"fatal\") pre-filter"
+                );
+            }
+            _ => panic!("Expected FancyRegex variant"),
+        }
+
+        assert!(matcher.matches(b"Fatal: unexpected Error"));
+        assert!(!matcher.matches(b"Fatal: unexpected warning"));
+        let ranges = matcher.find_match_ranges("Fatal: unexpected Error", 10);
+        assert_eq!(ranges, vec![0..5]);
+        assert!(matcher
+            .find_match_ranges("Fatal: unexpected warning", 10)
+            .is_empty());
+
+        // > 4 distinct literals + duplicate -> deduplicated and capped at 4
+        let capped = CompiledMatcher::new(
+            r"(?=.*alpha)(?=.*beta)(?=.*gamma)(?=.*delta)(?=.*alpha)epsilon",
+            false,
+            true,
+        )
+        .expect("should compile");
+        match &capped {
+            CompiledMatcher::FancyRegex {
+                required_literals, ..
+            } => {
+                assert!(
+                    required_literals.len() <= 4,
+                    "Expected at most 4 required_literals, got {}",
+                    required_literals.len()
+                );
+            }
+            _ => panic!("Expected FancyRegex variant"),
+        }
+        assert!(capped.matches(b"EPSILON ALPHA BETA GAMMA DELTA"));
+        assert!(!capped.matches(b"ALPHA BETA GAMMA DELTA"));
+
+        // Non-ASCII case-insensitive literal must not cause false negative
+        let non_ascii = CompiledMatcher::new(r"(?=.*café)bar", false, true)
+            .expect("non-ASCII case-insensitive lookahead should compile");
+        assert!(non_ascii.matches("BAR CAFÉ".as_bytes()));
     }
 }

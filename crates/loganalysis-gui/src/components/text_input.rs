@@ -119,6 +119,17 @@ pub fn placeholder_color(foreground: Hsla) -> Hsla {
     foreground.opacity(0.45)
 }
 
+#[inline]
+fn map_offset_through_deletion(pos: usize, del_start: usize, del_end: usize) -> usize {
+    if pos <= del_start {
+        pos
+    } else if pos >= del_end {
+        pos - (del_end - del_start)
+    } else {
+        del_start
+    }
+}
+
 impl EventEmitter<TextInputEvent> for TextInput {}
 
 /// Pure, GPUI-context-free editing and IME composition state backing [`TextInput`].
@@ -338,8 +349,64 @@ impl TextInputState {
             .unwrap_or_else(|| (start + new_text.len())..(start + new_text.len()));
         let sel_clamped = clamp_range_to_char_boundaries(&self.content, self.selected_range.clone());
         self.selected_range = sel_clamped;
-        self.pivot = self.selected_range.end;
+        self.pivot = self.selected_range.start;
         self.selection_reversed = false;
+    }
+
+    fn delete_marked_range_step(&mut self, forward: bool) -> bool {
+        let Some(marked) = self.marked_range.clone() else {
+            return false;
+        };
+        let m = clamp_range_to_char_boundaries(&self.content, marked);
+        let sel = clamp_range_to_char_boundaries(&self.content, self.selected_range.clone());
+        let (del_start, del_end) = if !sel.is_empty() {
+            (sel.start, sel.end)
+        } else {
+            let s_start = sel.start;
+            if forward {
+                (s_start, self.next_boundary(s_start))
+            } else {
+                (self.previous_boundary(s_start), s_start)
+            }
+        };
+        if del_start >= del_end {
+            return false;
+        }
+        self.content = (self.content[..del_start].to_owned() + &self.content[del_end..]).into();
+        self.selected_range = del_start..del_start;
+        self.pivot = del_start;
+        self.selection_reversed = false;
+        let new_m_start = map_offset_through_deletion(m.start, del_start, del_end);
+        let new_m_end = map_offset_through_deletion(m.end, del_start, del_end);
+        self.marked_range = (new_m_start < new_m_end).then_some(new_m_start..new_m_end);
+        true
+    }
+
+    fn delete_step_state(&mut self, forward: bool) -> bool {
+        if self.marked_range.is_some() {
+            return self.delete_marked_range_step(forward);
+        }
+        if self.selected_range.is_empty() {
+            let target = if forward {
+                self.next_boundary(self.cursor_offset())
+            } else {
+                self.previous_boundary(self.cursor_offset())
+            };
+            self.select_to_state(target);
+        }
+        if self.selected_range.is_empty() {
+            return false;
+        }
+        self.replace_text_state(None, "");
+        true
+    }
+
+    pub(crate) fn backspace_state(&mut self) -> bool {
+        self.delete_step_state(false)
+    }
+
+    pub(crate) fn delete_state(&mut self) -> bool {
+        self.delete_step_state(true)
     }
 }
 
@@ -404,6 +471,7 @@ impl TextInput {
         self.selection_reversed = false;
         self.pivot = len;
         self.marked_range = None;
+        self.last_layout = None;
         self.scroll_offset = px(0.0);
         cx.emit(TextInputEvent::Change);
         cx.notify();
@@ -480,9 +548,27 @@ impl TextInput {
         self.move_to(self.content.len(), cx);
     }
 
-    fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+    fn handle_delete_action(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_range.is_some() {
+            let changed = if forward {
+                self.state.delete_state()
+            } else {
+                self.state.backspace_state()
+            };
+            if changed {
+                self.last_layout = None;
+                cx.emit(TextInputEvent::Change);
+                cx.notify();
+            }
+            return;
+        }
         if self.selected_range.is_empty() {
-            self.select_to(self.previous_boundary(self.cursor_offset()), cx);
+            let target = if forward {
+                self.next_boundary(self.cursor_offset())
+            } else {
+                self.previous_boundary(self.cursor_offset())
+            };
+            self.select_to(target, cx);
         }
         if self.selected_range.is_empty() && self.marked_range.is_none() {
             return;
@@ -490,14 +576,12 @@ impl TextInput {
         self.replace_text_in_range(None, "", window, cx);
     }
 
+    fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        self.handle_delete_action(false, window, cx);
+    }
+
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
-            self.select_to(self.next_boundary(self.cursor_offset()), cx);
-        }
-        if self.selected_range.is_empty() && self.marked_range.is_none() {
-            return;
-        }
-        self.replace_text_in_range(None, "", window, cx);
+        self.handle_delete_action(true, window, cx);
     }
 
     fn on_mouse_down(
@@ -616,6 +700,7 @@ impl EntityInputHandler for TextInput {
         cx: &mut Context<Self>,
     ) {
         self.state.replace_text_state(range_utf16, new_text);
+        self.last_layout = None;
         cx.emit(TextInputEvent::Change);
         cx.notify();
     }
@@ -630,6 +715,7 @@ impl EntityInputHandler for TextInput {
     ) {
         self.state
             .replace_and_mark_state(range_utf16, new_text, new_selected_range_utf16);
+        self.last_layout = None;
         cx.emit(TextInputEvent::Change);
         cx.notify();
     }
@@ -1560,5 +1646,117 @@ mod tests {
         assert_eq!(st.content.as_ref(), "abc");
         assert_eq!(st.marked_range, None);
         assert_eq!(st.selected_range, 3..3);
+    }
+
+    #[test]
+    fn test_ime_mid_preedit_backspace_and_delete_preserve_marked_range() {
+        // Mid-preedit backspace deletes single grapheme and preserves remaining marked_range
+        let mut st = TextInputState::default();
+        st.replace_and_mark_state(None, "가나", None);
+        assert_eq!(st.marked_range, Some(0..6));
+        st.selected_range = 3..3;
+        st.pivot = 3;
+        assert!(st.backspace_state());
+        assert_eq!(st.content.as_ref(), "나");
+        assert_eq!(st.marked_range, Some(0..3));
+        assert_eq!(st.selected_range, 0..0);
+        assert_eq!(st.pivot, 0);
+
+        // Mid-preedit delete deletes single grapheme and preserves remaining marked_range
+        let mut st_del = TextInputState::default();
+        st_del.replace_and_mark_state(None, "가나", None);
+        st_del.selected_range = 3..3;
+        st_del.pivot = 3;
+        assert!(st_del.delete_state());
+        assert_eq!(st_del.content.as_ref(), "가");
+        assert_eq!(st_del.marked_range, Some(0..3));
+        assert_eq!(st_del.selected_range, 3..3);
+        assert_eq!(st_del.pivot, 3);
+
+        // Boundary no-ops at 0..0 (backspace) and len..len (delete)
+        let mut st_start = TextInputState::default();
+        st_start.replace_and_mark_state(None, "가나", None);
+        st_start.selected_range = 0..0;
+        st_start.pivot = 0;
+        assert!(!st_start.backspace_state());
+        assert_eq!(st_start.content.as_ref(), "가나");
+        assert_eq!(st_start.marked_range, Some(0..6));
+
+        let mut st_end = TextInputState::default();
+        st_end.replace_and_mark_state(None, "가나", None);
+        assert_eq!(st_end.selected_range, 6..6);
+        assert!(!st_end.delete_state());
+        assert_eq!(st_end.content.as_ref(), "가나");
+        assert_eq!(st_end.marked_range, Some(0..6));
+
+        // Deleting full preedit clears marked_range = None
+        let mut st_full = TextInputState::default();
+        st_full.replace_and_mark_state(None, "가", None);
+        assert_eq!(st_full.marked_range, Some(0..3));
+        assert!(st_full.backspace_state());
+        assert_eq!(st_full.content.as_ref(), "");
+        assert_eq!(st_full.marked_range, None);
+        assert_eq!(st_full.selected_range, 0..0);
+
+        // Non-empty selection spanning full preedit clears marked_range = None
+        let mut st_sel_full = TextInputState::default();
+        st_sel_full.replace_and_mark_state(None, "가나", Some(0..2));
+        assert_eq!(st_sel_full.marked_range, Some(0..6));
+        assert_eq!(st_sel_full.selected_range, 0..6);
+        assert!(st_sel_full.backspace_state());
+        assert_eq!(st_sel_full.content.as_ref(), "");
+        assert_eq!(st_sel_full.marked_range, None);
+        assert_eq!(st_sel_full.selected_range, 0..0);
+
+        // Non-empty selection inside preedit deletes selected slice and shrinks marked_range
+        let mut st_sel_partial = TextInputState::default();
+        st_sel_partial.replace_and_mark_state(None, "가나다", None);
+        st_sel_partial.selected_range = 3..6;
+        assert!(st_sel_partial.delete_state());
+        assert_eq!(st_sel_partial.content.as_ref(), "가다");
+        assert_eq!(st_sel_partial.marked_range, Some(0..6));
+        assert_eq!(st_sel_partial.selected_range, 3..3);
+
+        // Backspace at boundary before preedit shifts marked_range cleanly
+        let mut st_prefix = TextInputState::default();
+        st_prefix.replace_text_state(None, "ab");
+        st_prefix.replace_and_mark_state(None, "가나", None);
+        st_prefix.selected_range = 2..2;
+        st_prefix.pivot = 2;
+        assert!(st_prefix.backspace_state());
+        assert_eq!(st_prefix.content.as_ref(), "a가나");
+        assert_eq!(st_prefix.marked_range, Some(1..7));
+        assert_eq!(st_prefix.selected_range, 1..1);
+
+        // Normal backspace/delete with marked_range == None
+        let mut st_norm = TextInputState::default();
+        st_norm.replace_text_state(None, "abc");
+        st_norm.move_cursor_state(2);
+        assert!(st_norm.backspace_state());
+        assert_eq!(st_norm.content.as_ref(), "ac");
+        assert_eq!(st_norm.selected_range, 1..1);
+        assert!(st_norm.delete_state());
+        assert_eq!(st_norm.content.as_ref(), "a");
+        assert_eq!(st_norm.selected_range, 1..1);
+    }
+
+    #[test]
+    fn test_replace_and_mark_state_sets_pivot_to_selection_start() {
+        let mut st = TextInputState::default();
+        st.replace_text_state(None, "prefix ");
+        st.replace_and_mark_state(None, "가나", Some(0..2));
+        assert_eq!(st.content.as_ref(), "prefix 가나");
+        assert_eq!(st.marked_range, Some(7..13));
+        assert_eq!(st.selected_range, 7..13);
+        assert_eq!(st.pivot, 7);
+        assert!(!st.selection_reversed);
+
+        st.select_to_state(10);
+        assert_eq!(st.selected_range, 7..10);
+        assert!(!st.selection_reversed);
+
+        st.select_to_state(3);
+        assert_eq!(st.selected_range, 3..7);
+        assert!(st.selection_reversed);
     }
 }

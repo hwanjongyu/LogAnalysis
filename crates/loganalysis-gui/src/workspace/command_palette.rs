@@ -19,6 +19,7 @@ impl LogAnalysisWorkspace {
         self.is_update_modal_open = false;
         self.is_command_palette_open = true;
         self.palette_selected_index = 0;
+        self.palette_scroll_handle.scroll_to_item(0);
         self.palette_input.update(cx, |input, cx| {
             input.clear(cx);
         });

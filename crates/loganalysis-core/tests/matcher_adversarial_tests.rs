@@ -556,3 +556,16 @@ fn test_standard_regex_immune_to_redos() {
         elapsed
     );
 }
+
+#[test]
+fn test_adversarial_excessive_bounded_repeat_and_fixed_outer_variable_inner_rejected() {
+    for pat in [r"(?=a{1,10000})b", r"(?=(?:a{0,3}){5}b)"] {
+        for case_sensitive in [true, false] {
+            let res = CompiledMatcher::new(pat, case_sensitive, true);
+            assert!(
+                matches!(res, Err(FilterError::InvalidRegex(_))),
+                "Pattern '{pat}' (case_sensitive={case_sensitive}) must be rejected at compile time"
+            );
+        }
+    }
+}
