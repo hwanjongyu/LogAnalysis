@@ -30,6 +30,7 @@ actions!(
         ToggleTheme,
         ToggleFullLineDisplay,
         ToggleAutoScroll,
+        JumpToLatest,
         ToggleFilterPanelPosition,
         ToggleCommandPalette,
         ToggleBookmark,
@@ -57,7 +58,7 @@ actions!(
 );
 
 /// Total number of GPUI actions registered in this crate.
-pub const REGISTERED_ACTION_COUNT: usize = 50;
+pub const REGISTERED_ACTION_COUNT: usize = 51;
 
 /// Returns the canonical GPUI action names of all registered workspace actions.
 pub fn all_action_names() -> Vec<&'static str> {
@@ -89,6 +90,7 @@ pub fn all_action_names() -> Vec<&'static str> {
         gpui::Action::name(&ToggleTheme),
         gpui::Action::name(&ToggleFullLineDisplay),
         gpui::Action::name(&ToggleAutoScroll),
+        gpui::Action::name(&JumpToLatest),
         gpui::Action::name(&ToggleFilterPanelPosition),
         gpui::Action::name(&ToggleCommandPalette),
         gpui::Action::name(&ToggleBookmark),

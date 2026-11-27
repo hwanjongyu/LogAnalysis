@@ -157,6 +157,10 @@ define_default_keybindings!(
     ("alt-z", ToggleFullLineDisplay),
     ("ctrl-shift-d", ToggleLineDetail),
     ("cmd-shift-d", ToggleLineDetail),
+    ("ctrl-shift-a", ToggleAutoScroll),
+    ("cmd-shift-a", ToggleAutoScroll),
+    ("ctrl-end", JumpToLatest),
+    ("cmd-down", JumpToLatest),
 );
 
 impl Render for LogAnalysisWorkspace {
@@ -533,6 +537,12 @@ impl Render for LogAnalysisWorkspace {
                     return;
                 }
                 this.toggle_auto_scroll(cx);
+            }))
+            .on_action(cx.listener(|this, _: &JumpToLatest, _window, cx| {
+                if this.has_blocking_modal_open() {
+                    return;
+                }
+                this.jump_to_latest_log(cx);
             }))
             .on_action(cx.listener(|this, _: &ZoomIn, _window, cx| {
                 if this.has_blocking_modal_open() {

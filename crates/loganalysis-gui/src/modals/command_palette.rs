@@ -32,6 +32,7 @@ pub enum PaletteCommandId {
     StopAdbStream,
     TogglePauseStream,
     ToggleAutoScroll,
+    JumpToLatest,
     RescanAdbDevices,
     ToggleFilterPanelPosition,
     ToggleFilterDock,
@@ -81,6 +82,7 @@ pub fn palette_command_action_name(id: PaletteCommandId) -> &'static str {
         PaletteCommandId::StopAdbStream => gpui::Action::name(&StopAdb),
         PaletteCommandId::TogglePauseStream => gpui::Action::name(&TogglePauseStream),
         PaletteCommandId::ToggleAutoScroll => gpui::Action::name(&ToggleAutoScroll),
+        PaletteCommandId::JumpToLatest => gpui::Action::name(&JumpToLatest),
         PaletteCommandId::RescanAdbDevices => gpui::Action::name(&RefreshAdbDevices),
         PaletteCommandId::ToggleFilterPanelPosition => {
             gpui::Action::name(&ToggleFilterPanelPosition)
@@ -218,7 +220,13 @@ pub fn get_palette_commands() -> Vec<PaletteCommand> {
             id: PaletteCommandId::ToggleAutoScroll,
             title: "ADB: Toggle Auto-Scroll to Bottom",
             category: "ADB",
-            shortcut: None,
+            shortcut: Some("Ctrl+Shift+A"),
+        },
+        PaletteCommand {
+            id: PaletteCommandId::JumpToLatest,
+            title: "ADB: Jump to Latest Log (Resume Auto-Scroll)",
+            category: "ADB",
+            shortcut: Some("Ctrl+End"),
         },
         PaletteCommand {
             id: PaletteCommandId::RescanAdbDevices,

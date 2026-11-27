@@ -830,12 +830,21 @@ impl LogAnalysisWorkspace {
                             workspace.update_analytics_data_async(cx);
                         }
 
-                        // Viewport anchor preservation
-                        preserve_selection_after_filter(
-                            &mut workspace.selection,
-                            workspace.filter_result.as_deref(),
-                            &workspace.scroll_handle,
-                        );
+                        // Viewport anchor preservation (or bottom-follow during live ADB auto-scroll)
+                        if workspace.adb.is_streaming && workspace.adb.auto_scroll {
+                            preserve_selection_anchor_only(
+                                &mut workspace.selection,
+                                workspace.filter_result.as_deref(),
+                            );
+                            workspace.adb.clear_unseen_live_lines();
+                            workspace.scroll_primary_to_latest_bottom();
+                        } else {
+                            preserve_selection_after_filter(
+                                &mut workspace.selection,
+                                workspace.filter_result.as_deref(),
+                                &workspace.scroll_handle,
+                            );
+                        }
                         workspace.reset_line_detail_scroll_if_line_changed();
 
                         let visible_count = workspace
@@ -1109,7 +1118,10 @@ impl LogAnalysisWorkspace {
                 {
                     let is_sec =
                         self.split_view.is_split_view && self.split_view.active_pane_is_secondary;
-                    if key == "up" {
+                    let no_nav_mods = !event.keystroke.modifiers.control
+                        && !event.keystroke.modifiers.platform
+                        && !event.keystroke.modifiers.alt;
+                    if key == "up" && no_nav_mods {
                         if is_sec {
                             if let Some(res) = &self.split_view.secondary_filter_result {
                                 let total_rows = res.visible_indices.len();
@@ -1136,7 +1148,7 @@ impl LogAnalysisWorkspace {
                                 }
                             }
                         }
-                    } else if key == "down" {
+                    } else if key == "down" && no_nav_mods {
                         if is_sec {
                             if let Some(res) = &self.split_view.secondary_filter_result {
                                 let total_rows = res.visible_indices.len();
@@ -1162,15 +1174,25 @@ impl LogAnalysisWorkspace {
                                 let new_row = cur_row.min(total_rows.saturating_sub(1));
                                 if let Some(&src_idx) = res.visible_indices.get(new_row) {
                                     self.select_log_row(new_row, src_idx, cx);
-                                    self.scroll_handle
-                                        .scroll_to_item_strict(new_row, ScrollStrategy::Center);
+                                    if should_snap_auto_scroll_on_down_row(
+                                        self.adb.is_streaming,
+                                        new_row,
+                                        total_rows,
+                                    ) {
+                                        self.adb.auto_scroll = true;
+                                        self.adb.clear_unseen_live_lines();
+                                        self.scroll_handle
+                                            .scroll_to_item_strict(new_row, ScrollStrategy::Bottom);
+                                        cx.notify();
+                                    } else {
+                                        self.scroll_handle
+                                            .scroll_to_item_strict(new_row, ScrollStrategy::Center);
+                                    }
                                 }
                             }
                         }
                     } else if self.full_line_display
-                        && !event.keystroke.modifiers.control
-                        && !event.keystroke.modifiers.platform
-                        && !event.keystroke.modifiers.alt
+                        && no_nav_mods
                         && matches!(key, "left" | "right" | "home" | "end")
                     {
                         let handle = if is_sec {
@@ -1287,10 +1309,20 @@ impl LogAnalysisWorkspace {
             .map(|r| r.visible_indices.len())
             .unwrap_or(0);
 
-        if scroll_handle_to_mouse_y(&self.scroll_handle, row_count, self.font_size, mouse_y) {
+        if let Some((target_top_idx, max_top_idx)) =
+            scroll_handle_to_mouse_y(&self.scroll_handle, row_count, self.font_size, mouse_y)
+        {
             self.primary_last_clamped_scroll_y.set(
                 crate::components::log_view::read_clamped_vertical_scroll_y(&self.scroll_handle),
             );
+            if self.adb.is_streaming {
+                if target_top_idx >= max_top_idx {
+                    self.adb.auto_scroll = true;
+                    self.adb.clear_unseen_live_lines();
+                } else {
+                    self.adb.auto_scroll = false;
+                }
+            }
             cx.notify();
         }
     }
@@ -1313,7 +1345,9 @@ impl LogAnalysisWorkspace {
             row_count,
             self.font_size,
             mouse_y,
-        ) {
+        )
+        .is_some()
+        {
             self.secondary_last_clamped_scroll_y.set(
                 crate::components::log_view::read_clamped_vertical_scroll_y(
                     &self.secondary_scroll_handle,
@@ -1584,15 +1618,84 @@ impl LogAnalysisWorkspace {
         self.cached_line_detail = Some((key, formatted));
     }
 
-    /// Toggles smart auto-scroll for streaming
-    pub fn toggle_auto_scroll(&mut self, cx: &mut Context<Self>) {
-        self.adb.auto_scroll = !self.adb.auto_scroll;
-        self.status_text = if self.adb.auto_scroll {
-            "Auto-scroll: ON".into()
+    /// Scrolls the primary log viewport to the latest visible row if non-empty.
+    pub(crate) fn scroll_primary_to_latest_bottom(&self) {
+        if let Some(res) = &self.filter_result {
+            let count = res.visible_indices.len();
+            if count > 0 {
+                self.scroll_handle
+                    .scroll_to_item(count - 1, ScrollStrategy::Bottom);
+            }
+        }
+    }
+
+    /// Shifts the pinned primary vertical scroll offset toward `0.0` when `dropped_visible`
+    /// rows are drained from the front of the streaming ring buffer.
+    pub(crate) fn adjust_primary_scroll_on_trim(&mut self, dropped_visible: usize) {
+        if dropped_visible == 0 || self.adb.auto_scroll {
+            return;
+        }
+        let row_h = crate::components::log_view::log_row_height_px(f32::from(self.font_size));
+        let cur_y =
+            crate::components::log_view::read_clamped_vertical_scroll_y(&self.scroll_handle);
+        let next_y = crate::components::log_view::compute_trimmed_scroll_y(
+            cur_y,
+            dropped_visible,
+            row_h,
+        );
+        let state = self.scroll_handle.0.borrow();
+        let cur = state.base_handle.offset();
+        state.base_handle.set_offset(point(cur.x, px(next_y)));
+        drop(state);
+        self.primary_last_clamped_scroll_y.set(next_y);
+    }
+
+    /// Sets ADB smart auto-scroll state, jumping to the latest visible line and clearing
+    /// unseen line counts when enabled.
+    pub fn set_adb_auto_scroll(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.adb.auto_scroll = enabled;
+        if enabled {
+            self.adb.clear_unseen_live_lines();
+            self.scroll_primary_to_latest_bottom();
+            self.status_text = "Auto-scroll: ON (Following latest)".into();
         } else {
-            "Auto-scroll: OFF".into()
+            self.status_text = "Auto-scroll: PINNED (Inspection mode)".into();
+        }
+        cx.notify();
+    }
+
+    /// Unpins live ADB auto-scroll when the user navigates or selects a row for inspection,
+    /// without overwriting caller status text or triggering redundant notifications.
+    pub fn pause_adb_auto_scroll_for_inspection(&mut self) {
+        if self.adb.is_streaming && self.adb.auto_scroll {
+            self.adb.auto_scroll = false;
+        }
+    }
+
+    /// Jumps the primary log viewport to the latest visible row and resumes live ADB auto-scroll.
+    pub fn jump_to_latest_log(&mut self, cx: &mut Context<Self>) {
+        self.adb.clear_unseen_live_lines();
+        self.adb.auto_scroll = true;
+        self.scroll_primary_to_latest_bottom();
+        let row_count = self
+            .filter_result
+            .as_ref()
+            .map(|r| r.visible_indices.len())
+            .unwrap_or(0);
+        self.status_text = if self.adb.is_streaming {
+            "Following latest ADB logs".into()
+        } else if row_count > 0 {
+            format!("Jumped to latest log line ({row_count} visible)").into()
+        } else {
+            "No log lines to jump to".into()
         };
         cx.notify();
+    }
+
+    /// Toggles smart auto-scroll for streaming
+    pub fn toggle_auto_scroll(&mut self, cx: &mut Context<Self>) {
+        let next = !self.adb.auto_scroll;
+        self.set_adb_auto_scroll(next, cx);
     }
 
     /// Cycles filter panel dock position through Bottom -> Left -> Right -> Bottom
@@ -1796,35 +1899,67 @@ pub fn format_source_memory_display(source: Option<&ActiveLogSource>) -> (String
     }
 }
 
+/// Returns `true` when pressing `Down` to `new_row` in a primary streaming pane reaches
+/// the latest visible row and should snap auto-scroll back on.
+pub(crate) fn should_snap_auto_scroll_on_down_row(
+    is_streaming: bool,
+    new_row: usize,
+    total_rows: usize,
+) -> bool {
+    is_streaming && total_rows > 0 && new_row.saturating_add(1) >= total_rows
+}
+
+/// Computes `(target_top_idx, max_top_idx)` for a vertical scrollbar mouse Y position,
+/// or `None` when the list is empty or track height is non-positive.
+pub(crate) fn compute_scrollbar_target_top_idx(
+    mouse_y: f32,
+    track_top: f32,
+    track_height: f32,
+    row_count: usize,
+    font_size_f32: f32,
+) -> Option<(usize, usize)> {
+    if row_count == 0 || !track_height.is_finite() || track_height <= 0.0 {
+        return None;
+    }
+
+    let relative_y = if mouse_y.is_finite() && track_top.is_finite() {
+        (mouse_y - track_top).clamp(0.0, track_height)
+    } else {
+        0.0
+    };
+    let ratio = (relative_y / track_height).clamp(0.0, 1.0);
+    let row_height_f32 = crate::components::log_view::log_row_height_px(font_size_f32);
+    if !row_height_f32.is_finite() || row_height_f32 <= 0.0 {
+        return None;
+    }
+    let visible_items = (track_height / row_height_f32).floor() as usize;
+    let max_top_idx = row_count.saturating_sub(visible_items.max(1));
+    let target_top_idx = ((ratio * max_top_idx as f32).round() as usize).min(max_top_idx);
+    Some((target_top_idx, max_top_idx))
+}
+
 fn scroll_handle_to_mouse_y(
     handle: &UniformListScrollHandle,
     row_count: usize,
     font_size: Pixels,
     mouse_y: Pixels,
-) -> bool {
-    if row_count == 0 {
-        return false;
-    }
-
+) -> Option<(usize, usize)> {
     let bounds = handle.0.borrow().base_handle.bounds();
     let track_top: f32 = bounds.origin.y.into();
     let track_height: f32 = bounds.size.height.into();
     let mouse_y_f32: f32 = mouse_y.into();
-
-    if track_height <= 0.0 {
-        return false;
-    }
-
-    let relative_y = (mouse_y_f32 - track_top).clamp(0.0, track_height);
-    let ratio = (relative_y / track_height).clamp(0.0, 1.0);
     let font_size_f32: f32 = font_size.into();
-    let row_height_f32 = crate::components::log_view::log_row_height_px(font_size_f32);
-    let visible_items = (track_height / row_height_f32).floor() as usize;
-    let max_top_idx = row_count.saturating_sub(visible_items.max(1));
-    let target_top_idx = ((ratio * max_top_idx as f32).round() as usize).min(max_top_idx);
+
+    let (target_top_idx, max_top_idx) = compute_scrollbar_target_top_idx(
+        mouse_y_f32,
+        track_top,
+        track_height,
+        row_count,
+        font_size_f32,
+    )?;
 
     handle.scroll_to_item_strict(target_top_idx, ScrollStrategy::Top);
-    true
+    Some((target_top_idx, max_top_idx))
 }
 
 /// Resets horizontal scroll offset (`offset.x = 0.0`) while preserving vertical scroll offset.
@@ -1837,24 +1972,33 @@ pub(crate) fn reset_horizontal_scroll_offset(handle: &UniformListScrollHandle) {
     drop(state);
 }
 
+/// Preserves or clears `selection` using nearest-anchor lookup without modifying viewport scroll.
+pub(crate) fn preserve_selection_anchor_only(
+    selection: &mut SelectionModel,
+    filter_result: Option<&FilterResult>,
+) -> Option<usize> {
+    let anchor = selection.anchor_source_idx?;
+    let Some(res) = filter_result else {
+        selection.clear();
+        return None;
+    };
+    if let Some(new_row) = find_nearest_anchor_row(&res.visible_indices, anchor) {
+        selection.selected_row = Some(new_row);
+        Some(new_row)
+    } else {
+        selection.clear();
+        None
+    }
+}
+
 /// Preserves or clears `selection` using nearest-anchor lookup after a background filter pass completes.
 pub(crate) fn preserve_selection_after_filter(
     selection: &mut SelectionModel,
     filter_result: Option<&FilterResult>,
     scroll_handle: &UniformListScrollHandle,
 ) {
-    let Some(anchor) = selection.anchor_source_idx else {
-        return;
-    };
-    let Some(res) = filter_result else {
-        selection.clear();
-        return;
-    };
-    if let Some(new_row) = find_nearest_anchor_row(&res.visible_indices, anchor) {
-        selection.selected_row = Some(new_row);
+    if let Some(new_row) = preserve_selection_anchor_only(selection, filter_result) {
         scroll_handle.scroll_to_item(new_row, ScrollStrategy::Center);
-    } else {
-        selection.clear();
     }
 }
 
@@ -1903,6 +2047,7 @@ pub(crate) fn reset_derived_controllers_and_tokens(
     *has_auto_sampled_facets = false;
     adb.is_paused = false;
     adb.clear_paused_buffer();
+    adb.clear_unseen_live_lines();
 }
 
 /// Resolves the status bar description for the currently selected line using precompiled filters
@@ -2447,5 +2592,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_compute_scrollbar_target_top_idx_pin_vs_bottom_snap() {
+        use super::compute_scrollbar_target_top_idx;
+
+        assert_eq!(
+            compute_scrollbar_target_top_idx(100.0, 0.0, 400.0, 0, 12.0),
+            None
+        );
+        assert_eq!(
+            compute_scrollbar_target_top_idx(100.0, 0.0, 0.0, 500, 12.0),
+            None
+        );
+        assert_eq!(
+            compute_scrollbar_target_top_idx(100.0, 0.0, -10.0, 500, 12.0),
+            None
+        );
+
+        // Upper/middle track clicks produce target_top_idx < max_top_idx (pinning auto_scroll)
+        let (mid_top, max_top) =
+            compute_scrollbar_target_top_idx(100.0, 0.0, 400.0, 500, 12.0).unwrap();
+        assert!(max_top > 0);
+        assert!(mid_top < max_top);
+
+        // Bottom of track produces target_top_idx >= max_top_idx (snapping back to auto_scroll)
+        let (bot_top, bot_max) =
+            compute_scrollbar_target_top_idx(400.0, 0.0, 400.0, 500, 12.0).unwrap();
+        assert_eq!(bot_top, bot_max);
+
+        // Non-overflowing list (row_count <= visible_items) returns (0, 0)
+        assert_eq!(
+            compute_scrollbar_target_top_idx(10.0, 0.0, 400.0, 5, 12.0),
+            Some((0, 0))
+        );
+    }
+
+    #[test]
+    fn test_down_navigation_snap_back_contract() {
+        use super::should_snap_auto_scroll_on_down_row;
+
+        assert!(!should_snap_auto_scroll_on_down_row(false, 9, 10));
+        assert!(!should_snap_auto_scroll_on_down_row(true, 0, 0));
+        assert!(!should_snap_auto_scroll_on_down_row(true, 8, 10));
+        assert!(should_snap_auto_scroll_on_down_row(true, 9, 10));
+        assert!(should_snap_auto_scroll_on_down_row(true, 0, 1));
     }
 }

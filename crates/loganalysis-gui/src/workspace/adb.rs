@@ -219,7 +219,9 @@ impl LogAnalysisWorkspace {
                 self.adb.stream_handle = Some(handle);
                 self.adb.is_streaming = true;
                 self.adb.is_paused = false;
+                self.adb.auto_scroll = true;
                 self.adb.clear_paused_buffer();
+                self.adb.clear_unseen_live_lines();
 
                 self.reset_derived_log_state();
                 let stream_buf = StreamLogBuffer::default();
@@ -296,6 +298,11 @@ impl LogAnalysisWorkspace {
                                             }
                                         } else if let Some(src) = &mut workspace.log_source {
                                             let batch_len = batch.len();
+                                            let prev_visible_len = workspace
+                                                .filter_result
+                                                .as_ref()
+                                                .map_or(0, |r| r.visible_indices.len());
+                                            let mut dropped_visible = 0usize;
                                             let (new_total_len, new_lines_range, trimmed) = {
                                                 // Zero-copy in-place mutation when unique; fallback to clone only if filter task holds Arc
                                                 let (len, tr) = if let Some(active_src) = Arc::get_mut(src) {
@@ -322,7 +329,7 @@ impl LogAnalysisWorkspace {
                                             trimmed_count = trimmed;
                                             if trimmed > 0 {
                                                 workspace.search_ctrl.abort_ongoing_searches();
-                                                let dropped_visible = workspace
+                                                dropped_visible = workspace
                                                     .filter_result
                                                     .as_ref()
                                                     .map_or(0, |res| {
@@ -338,11 +345,13 @@ impl LogAnalysisWorkspace {
                                                 {
                                                     workspace.reset_line_detail_scroll_if_line_changed();
                                                 }
+                                                workspace.adjust_primary_scroll_on_trim(dropped_visible);
                                             }
 
                                             // Incremental filtering: evaluate only newly arrived lines without full buffer Rayon pass
                                             let compiled = workspace.ensure_cached_stream_filters();
                                             let mut has_filter_result = false;
+                                            let mut visible_count = 0usize;
                                             if let (Some(filter_res), Some(src_ref)) = (&mut workspace.filter_result, &workspace.log_source) {
                                                 has_filter_result = true;
                                                 let show_only = workspace.show_only_filtered;
@@ -355,7 +364,7 @@ impl LogAnalysisWorkspace {
                                                     show_only,
                                                 );
 
-                                                let visible_count = res_mut.visible_indices.len();
+                                                visible_count = res_mut.visible_indices.len();
                                                 let total_matched = res_mut.total_matched_lines;
 
                                                 workspace.status_text = format!(
@@ -387,17 +396,18 @@ impl LogAnalysisWorkspace {
                                                 workspace.refresh_facet_tags_async(cx);
                                             }
 
-                                            // Smart Auto-Scroll to bottom if enabled
+                                            // Smart Auto-Scroll to bottom if enabled, else track unseen newly visible lines
+                                            let newly_visible = if has_filter_result {
+                                                (visible_count.saturating_add(dropped_visible))
+                                                    .saturating_sub(prev_visible_len)
+                                            } else {
+                                                batch_len
+                                            };
                                             if workspace.adb.auto_scroll {
-                                                if let Some(res) = &workspace.filter_result {
-                                                    let count = res.visible_indices.len();
-                                                    if count > 0 {
-                                                        workspace.scroll_handle.scroll_to_item(
-                                                            count - 1,
-                                                            ScrollStrategy::Bottom,
-                                                        );
-                                                    }
-                                                }
+                                                workspace.adb.clear_unseen_live_lines();
+                                                workspace.scroll_primary_to_latest_bottom();
+                                            } else {
+                                                workspace.adb.record_unseen_live_lines(newly_visible);
                                             }
                                         }
 
@@ -405,6 +415,7 @@ impl LogAnalysisWorkspace {
                                             workspace.adb.is_streaming = false;
                                             workspace.adb.is_paused = false;
                                             workspace.adb.clear_paused_buffer();
+                                            workspace.adb.clear_unseen_live_lines();
                                             workspace.status_text = "ADB stream disconnected".into();
                                         }
 
@@ -449,6 +460,7 @@ impl LogAnalysisWorkspace {
                                     workspace.adb.is_streaming = false;
                                     workspace.adb.is_paused = false;
                                     workspace.adb.clear_paused_buffer();
+                                    workspace.adb.clear_unseen_live_lines();
                                     workspace.status_text = "ADB stream disconnected".into();
                                     cx.notify();
 
@@ -580,6 +592,7 @@ impl LogAnalysisWorkspace {
             self.adb.is_paused = !self.adb.is_paused;
             if !self.adb.is_paused {
                 // Flush buffered chunks
+                let flushed_lines = self.adb.paused_line_count;
                 let buffered = std::mem::take(&mut self.adb.paused_buffer);
                 self.adb.paused_line_count = 0;
                 if !buffered.is_empty() {
@@ -618,9 +631,18 @@ impl LogAnalysisWorkspace {
                             if self.selection.selected_row.is_none() {
                                 self.reset_line_detail_scroll_if_line_changed();
                             }
+                            self.adjust_primary_scroll_on_trim(dropped_visible);
+                        }
+                        if !self.adb.auto_scroll {
+                            self.adb.record_unseen_live_lines(flushed_lines);
+                        } else {
+                            self.adb.clear_unseen_live_lines();
                         }
                         self.reapply_filters(cx);
                     }
+                } else if self.adb.auto_scroll {
+                    self.adb.clear_unseen_live_lines();
+                    self.scroll_primary_to_latest_bottom();
                 }
                 self.status_text = "ADB streaming RESUMED".into();
             } else {

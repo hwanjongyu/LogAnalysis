@@ -106,6 +106,7 @@ impl LogAnalysisWorkspace {
             PaletteCommandId::StopAdbStream => self.stop_adb_stream(cx),
             PaletteCommandId::TogglePauseStream => self.toggle_pause_stream(cx),
             PaletteCommandId::ToggleAutoScroll => self.toggle_auto_scroll(cx),
+            PaletteCommandId::JumpToLatest => self.jump_to_latest_log(cx),
             PaletteCommandId::RescanAdbDevices => self.refresh_adb_devices(cx),
             PaletteCommandId::ToggleFilterPanelPosition => self.toggle_filter_panel_position(cx),
             PaletteCommandId::ToggleFilterDock => self.toggle_filter_dock(cx),

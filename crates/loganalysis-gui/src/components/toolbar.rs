@@ -197,6 +197,55 @@ pub fn render_unified_header(
                         } else {
                             None
                         })
+                        // Auto-Scroll Follow / Pinned Toggle Button (when streaming)
+                        .children(if workspace.adb.is_streaming {
+                            Some(
+                                div()
+                                    .id("btn-adb-auto-scroll")
+                                    .px(px(7.0))
+                                    .py(px(3.0))
+                                    .rounded_sm()
+                                    .border_1()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .cursor_pointer()
+                                    .bg(if workspace.adb.auto_scroll {
+                                        theme.accent_muted
+                                    } else {
+                                        theme.bg_panel
+                                    })
+                                    .text_color(if workspace.adb.auto_scroll {
+                                        theme.accent_muted_fg
+                                    } else {
+                                        theme.warning_text
+                                    })
+                                    .border_color(if workspace.adb.auto_scroll {
+                                        theme.accent
+                                    } else {
+                                        theme.warning_amber
+                                    })
+                                    .hover(move |s| s.bg(theme.btn_hover))
+                                    .tooltip(render_tooltip(
+                                        if workspace.adb.auto_scroll {
+                                            "Auto-scroll ON: following latest logs (click or scroll up to pin)"
+                                        } else {
+                                            "Auto-scroll PINNED: viewport locked for inspection (click to follow)"
+                                        },
+                                        Some("Ctrl+Shift+A"),
+                                        theme,
+                                    ))
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.toggle_auto_scroll(cx);
+                                    }))
+                                    .child(if workspace.adb.auto_scroll {
+                                        "⬇ Follow"
+                                    } else {
+                                        "📌 Pinned"
+                                    }),
+                            )
+                        } else {
+                            None
+                        })
                         // ADB Device Selector with Dropdown Popover
                         .child(
                             div()

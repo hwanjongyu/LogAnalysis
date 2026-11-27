@@ -1235,8 +1235,8 @@ fn test_milestone4_collapsible_timeline_and_zen_focus_mode() {
     use gpui::Action;
     use loganalysis_core::fuzzy_match;
     use loganalysis_gui::actions::{
-        all_action_names, CheckForUpdates, CloseFind, ResetZoom, ToggleAutoUpdateCheck,
-        ToggleLineDetail, ToggleZenMode, REGISTERED_ACTION_COUNT,
+        all_action_names, CheckForUpdates, CloseFind, JumpToLatest, ResetZoom,
+        ToggleAutoUpdateCheck, ToggleLineDetail, ToggleZenMode, REGISTERED_ACTION_COUNT,
     };
     use loganalysis_gui::components::timeline_sparkline::should_render_timeline_ribbon;
     use loganalysis_gui::modals::command_palette::{
@@ -1248,9 +1248,9 @@ fn test_milestone4_collapsible_timeline_and_zen_focus_mode() {
         workspace_shows_status_bar, LogAnalysisWorkspace,
     };
 
-    // 1. Verification of compiled registered action contracts (50 actions including CheckForUpdates, ToggleAutoUpdateCheck)
+    // 1. Verification of compiled registered action contracts (51 actions including JumpToLatest)
     let action_names = all_action_names();
-    assert_eq!(REGISTERED_ACTION_COUNT, 50);
+    assert_eq!(REGISTERED_ACTION_COUNT, 51);
     assert_eq!(action_names.len(), REGISTERED_ACTION_COUNT);
     let unique_actions: HashSet<&str> = action_names.iter().copied().collect();
     assert_eq!(unique_actions.len(), REGISTERED_ACTION_COUNT);
@@ -1260,6 +1260,7 @@ fn test_milestone4_collapsible_timeline_and_zen_focus_mode() {
     assert!(action_names.contains(&Action::name(&ToggleLineDetail)));
     assert!(action_names.contains(&Action::name(&CheckForUpdates)));
     assert!(action_names.contains(&Action::name(&ToggleAutoUpdateCheck)));
+    assert!(action_names.contains(&Action::name(&JumpToLatest)));
 
     // 2. Verification of workspace default state contracts & toggle/reset method existence
     let defaults = std::hint::black_box(WORKSPACE_DEFAULTS);
@@ -1480,6 +1481,7 @@ fn test_workspace_controller_snapshots_and_defaults() {
     assert!(!adb_default.is_scanning_adb);
     assert!(!adb_default.is_streaming);
     assert!(!adb_default.is_stream_paused);
+    assert_eq!(adb_default.unseen_live_lines, 0);
     assert_eq!(adb_default.paused_stream_line_count, 0);
 
     adb.is_device_selector_open = true;
@@ -1487,14 +1489,21 @@ fn test_workspace_controller_snapshots_and_defaults() {
     adb.is_streaming = true;
     adb.is_paused = true;
     adb.paused_line_count = 17;
+    adb.record_unseen_live_lines(12);
     let adb_active = adb.state();
     assert_eq!(adb_active.selected_device.as_deref(), Some("emulator-5554"));
     assert!(!adb_active.is_device_selector_open);
     assert!(adb_active.is_streaming);
     assert!(adb_active.is_stream_paused);
+    assert_eq!(adb_active.unseen_live_lines, 12);
     assert_eq!(adb_active.paused_stream_line_count, 17);
     adb.clear_paused_buffer();
     assert_eq!(adb.state().paused_stream_line_count, 0);
+    adb.clear_unseen_live_lines();
+    assert_eq!(adb.state().unseen_live_lines, 0);
+    adb.record_unseen_live_lines(9);
+    adb.stop_stream();
+    assert_eq!(adb.state().unseen_live_lines, 0);
 
     // 4. BookmarkController Deref/DerefMut forwarding to BookmarkManager + drawer/modal state
     let mut bookmarks = BookmarkController::new();
@@ -1931,4 +1940,105 @@ fn test_filter_color_palette_and_hex_validation_integration() {
     assert_eq!(dock_hex.strip_bg, rgb(0x1A2B3C));
     assert_eq!(dock_hex.strip_fg, rgb(0xFDE68A));
     assert!(!dock_hex.show_low_contrast_hint);
+}
+
+#[test]
+fn test_smart_adb_autoscroll_contracts() {
+    use gpui::{px, Action};
+    use loganalysis_gui::actions::{all_action_names, JumpToLatest, ToggleAutoScroll};
+    use loganalysis_gui::components::log_view::{
+        calculate_jump_to_live_bottom_offset, compute_shift_horizontal_scroll,
+        compute_trimmed_scroll_y, format_jump_to_live_label, is_scroll_at_bottom,
+        resolve_wheel_auto_scroll, should_evaluate_wheel_auto_scroll,
+        should_render_jump_to_live_pill, AUTO_SCROLL_BOTTOM_THRESHOLD_ROWS,
+        H_SCROLLBAR_TRACK_HEIGHT_PX,
+    };
+    use loganalysis_gui::modals::command_palette::{
+        get_palette_commands, palette_command_action_name, PaletteCommandId,
+    };
+    use loganalysis_gui::{default_keybinding_specs, LogAnalysisWorkspace};
+
+    // 1. Keybinding & registered action contracts
+    let specs = default_keybinding_specs();
+    let action_names = all_action_names();
+    let toggle_name = Action::name(&ToggleAutoScroll);
+    let jump_name = Action::name(&JumpToLatest);
+    assert!(action_names.contains(&toggle_name));
+    assert!(action_names.contains(&jump_name));
+    assert!(specs.contains(&("ctrl-shift-a", toggle_name)));
+    assert!(specs.contains(&("cmd-shift-a", toggle_name)));
+    assert!(specs.contains(&("ctrl-end", jump_name)));
+    assert!(specs.contains(&("cmd-down", jump_name)));
+
+    // 2. Command palette shortcuts & action mappings
+    let cmds = get_palette_commands();
+    let toggle_cmd = cmds
+        .iter()
+        .find(|c| c.id == PaletteCommandId::ToggleAutoScroll)
+        .expect("ToggleAutoScroll palette command must exist");
+    assert_eq!(toggle_cmd.shortcut, Some("Ctrl+Shift+A"));
+    assert_eq!(
+        palette_command_action_name(PaletteCommandId::ToggleAutoScroll),
+        toggle_name
+    );
+
+    let jump_cmd = cmds
+        .iter()
+        .find(|c| c.id == PaletteCommandId::JumpToLatest)
+        .expect("JumpToLatest palette command must exist");
+    assert_eq!(jump_cmd.title, "ADB: Jump to Latest Log (Resume Auto-Scroll)");
+    assert_eq!(jump_cmd.category, "ADB");
+    assert_eq!(jump_cmd.shortcut, Some("Ctrl+End"));
+    assert_eq!(
+        palette_command_action_name(PaletteCommandId::JumpToLatest),
+        jump_name
+    );
+
+    // 3. Compile-time workspace method signatures
+    let _: fn(&mut LogAnalysisWorkspace, bool, &mut gpui::Context<LogAnalysisWorkspace>) =
+        LogAnalysisWorkspace::set_adb_auto_scroll;
+    let _: fn(&mut LogAnalysisWorkspace) =
+        LogAnalysisWorkspace::pause_adb_auto_scroll_for_inspection;
+    let _: fn(&mut LogAnalysisWorkspace, &mut gpui::Context<LogAnalysisWorkspace>) =
+        LogAnalysisWorkspace::jump_to_latest_log;
+    let _: fn(&mut LogAnalysisWorkspace, &mut gpui::Context<LogAnalysisWorkspace>) =
+        LogAnalysisWorkspace::toggle_auto_scroll;
+
+    // 4. Pure helper contracts (wheel, Shift+wheel non-interference, trim, pill label & visibility)
+    assert_eq!(AUTO_SCROLL_BOTTOM_THRESHOLD_ROWS, 1.5);
+    assert!(is_scroll_at_bottom(-470.0, 500.0, 20.0));
+    assert!(!is_scroll_at_bottom(-469.0, 500.0, 20.0));
+    assert!(!resolve_wheel_auto_scroll(true, 10.0, -490.0, 500.0, 20.0));
+    assert!(resolve_wheel_auto_scroll(false, -10.0, -480.0, 500.0, 20.0));
+    assert!(!should_evaluate_wheel_auto_scroll(true, true, true));
+    assert!(!should_evaluate_wheel_auto_scroll(false, true, false));
+    assert!(should_evaluate_wheel_auto_scroll(true, true, false));
+    assert_eq!(
+        compute_shift_horizontal_scroll(-20.0, -30.0, 200.0, -350.0, 500.0),
+        (-50.0, -350.0)
+    );
+    assert_eq!(compute_trimmed_scroll_y(-1000.0, 10, 20.0), -800.0);
+    assert_eq!(
+        compute_trimmed_scroll_y(-50.0, 10, 20.0).to_bits(),
+        0.0f32.to_bits()
+    );
+    assert_eq!(format_jump_to_live_label(0), "⬇ Jump to live");
+    assert_eq!(format_jump_to_live_label(9_999), "⬇ Jump to live (9999 new)");
+    assert_eq!(
+        format_jump_to_live_label(10_000),
+        "⬇ Jump to live (9999+ new)"
+    );
+    assert_eq!(
+        format_jump_to_live_label(12_345),
+        "⬇ Jump to live (9999+ new)"
+    );
+    assert!(should_render_jump_to_live_pill(true, false, false));
+    assert!(!should_render_jump_to_live_pill(true, true, false));
+    assert!(!should_render_jump_to_live_pill(true, false, true));
+    assert!(!should_render_jump_to_live_pill(false, false, false));
+    assert_eq!(
+        calculate_jump_to_live_bottom_offset(true),
+        px(H_SCROLLBAR_TRACK_HEIGHT_PX + 12.0)
+    );
+    assert_eq!(calculate_jump_to_live_bottom_offset(false), px(14.0));
 }

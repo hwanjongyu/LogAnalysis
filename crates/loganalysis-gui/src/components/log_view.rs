@@ -257,7 +257,9 @@ pub fn render_log_viewport(
         // Modern Floating Find Widget (over log content without reflow)
         .children(render_find_bar(workspace, cx))
         // Contextual Floating Selection Mini-Bar
-        .children(render_selection_action_bar(workspace, cx));
+        .children(render_selection_action_bar(workspace, cx))
+        // Floating Jump-to-Live Pill (when ADB stream is pinned)
+        .children(render_jump_to_live_pill(workspace, cx));
 
     div()
         .flex_1()
@@ -306,6 +308,58 @@ pub fn calculate_selection_bar_top_with_split(
     } else {
         px(base)
     }
+}
+
+/// Renders the floating `#floating-jump-to-live` pill when a live ADB stream is active,
+/// unpaused, and pinned away from the latest lines (`!auto_scroll`).
+pub fn render_jump_to_live_pill(
+    workspace: &LogAnalysisWorkspace,
+    cx: &mut Context<LogAnalysisWorkspace>,
+) -> Option<impl IntoElement> {
+    if !should_render_jump_to_live_pill(
+        workspace.adb.is_streaming,
+        workspace.adb.is_paused,
+        workspace.adb.auto_scroll,
+    ) {
+        return None;
+    }
+
+    let theme = workspace.theme;
+    let has_h_scrollbar = read_h_scroll_render_snapshot(
+        &workspace.scroll_handle,
+        workspace.full_line_display,
+    )
+    .has_h_scrollbar;
+
+    Some(
+        div()
+            .id("floating-jump-to-live")
+            .occlude()
+            .absolute()
+            .bottom(calculate_jump_to_live_bottom_offset(has_h_scrollbar))
+            .right(px(SCROLLBAR_TRACK_WIDTH_PX + 12.0))
+            .px(px(12.0))
+            .py(px(6.0))
+            .rounded_full()
+            .shadow_lg()
+            .cursor_pointer()
+            .bg(theme.accent_hover)
+            .hover(move |s| s.bg(theme.accent))
+            .border_1()
+            .border_color(theme.border_highlight)
+            .text_color(rgb(0xffffff))
+            .text_size(px(11.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .tooltip(render_tooltip(
+                "Resume following latest ADB logs",
+                Some("Ctrl+End"),
+                theme,
+            ))
+            .on_click(cx.listener(|this, _, _window, cx| {
+                this.jump_to_latest_log(cx);
+            }))
+            .child(format_jump_to_live_label(workspace.adb.unseen_live_lines)),
+    )
 }
 
 /// Renders the contextual floating selection mini-bar when a log row is selected
@@ -1118,6 +1172,114 @@ pub fn compute_shift_horizontal_scroll(
     let next_x = clamp_horizontal_scroll_x(cur_x + delta_y, max_x);
     let restored_y = clamp_non_positive_scroll_offset(last_clamped_y, max_y);
     (next_x, restored_y)
+}
+
+/// Number of visible rows within the bottom of the viewport considered "at bottom" for auto-scroll snap-back.
+pub const AUTO_SCROLL_BOTTOM_THRESHOLD_ROWS: f32 = 1.5;
+
+/// Returns `true` when `clamped_offset_y` (`<= 0.0`) is within `AUTO_SCROLL_BOTTOM_THRESHOLD_ROWS`
+/// of the bottom (`-max_y`), or when the list does not overflow (`max_y <= 0.5`).
+pub fn is_scroll_at_bottom(clamped_offset_y: f32, max_y: f32, row_height_px: f32) -> bool {
+    if !max_y.is_finite() || max_y <= 0.5 {
+        return true;
+    }
+    if !clamped_offset_y.is_finite() {
+        return false;
+    }
+    let clamped = clamp_non_positive_scroll_offset(clamped_offset_y, max_y);
+    let threshold_px = if row_height_px.is_finite() && row_height_px > 0.0 {
+        row_height_px * AUTO_SCROLL_BOTTOM_THRESHOLD_ROWS
+    } else {
+        0.5
+    };
+    (clamped + max_y).max(0.0) <= threshold_px
+}
+
+/// Returns `true` when a scroll-wheel event should evaluate primary-pane ADB auto-scroll state.
+/// Secondary panes, non-streaming views, and `Shift+wheel` horizontal scrolls are ignored.
+pub fn should_evaluate_wheel_auto_scroll(
+    is_primary: bool,
+    is_streaming: bool,
+    shift_held: bool,
+) -> bool {
+    is_primary && is_streaming && !shift_held
+}
+
+/// Resolves the next `auto_scroll` state after a primary-pane vertical mouse-wheel event
+/// (where GPUI 0.2.2 `pixel_delta.y > 0.0` scrolls UP toward `0.0` and `pixel_delta.y < 0.0`
+/// scrolls DOWN toward `-max_y`).
+pub fn resolve_wheel_auto_scroll(
+    currently_auto_scrolling: bool,
+    delta_y: f32,
+    clamped_post_wheel_y: f32,
+    max_y: f32,
+    row_height_px: f32,
+) -> bool {
+    if !delta_y.is_finite() || delta_y == 0.0 || !max_y.is_finite() || max_y <= 0.5 {
+        return currently_auto_scrolling;
+    }
+    if delta_y > 0.0 {
+        return false;
+    }
+    if currently_auto_scrolling {
+        return true;
+    }
+    is_scroll_at_bottom(clamped_post_wheel_y, max_y, row_height_px)
+}
+
+/// Adjusts a pinned vertical GPUI scroll offset (`<= 0.0`) toward `0.0` when `dropped_visible`
+/// rows are drained from the front of the streaming ring buffer, keeping surviving lines
+/// stationary in the viewport.
+pub fn compute_trimmed_scroll_y(
+    current_offset_y: f32,
+    dropped_visible: usize,
+    row_height_px: f32,
+) -> f32 {
+    if !current_offset_y.is_finite() {
+        return 0.0;
+    }
+    let base_y = if current_offset_y >= 0.0 {
+        0.0
+    } else {
+        current_offset_y
+    };
+    if dropped_visible == 0 || !row_height_px.is_finite() || row_height_px <= 0.0 {
+        return base_y;
+    }
+    let shifted = base_y + (dropped_visible as f32) * row_height_px;
+    if !shifted.is_finite() || shifted >= 0.0 {
+        0.0
+    } else {
+        shifted
+    }
+}
+
+/// Formats the `#floating-jump-to-live` pill label for a given `unseen_live_lines` count.
+pub fn format_jump_to_live_label(unseen_live_lines: usize) -> String {
+    match unseen_live_lines {
+        0 => "⬇ Jump to live".to_string(),
+        1..=9999 => format!("⬇ Jump to live ({unseen_live_lines} new)"),
+        _ => "⬇ Jump to live (9999+ new)".to_string(),
+    }
+}
+
+/// Returns `true` when `#floating-jump-to-live` should be rendered.
+pub fn should_render_jump_to_live_pill(
+    is_streaming: bool,
+    is_paused: bool,
+    auto_scroll: bool,
+) -> bool {
+    is_streaming && !is_paused && !auto_scroll
+}
+
+/// Computes the bottom inset for `#floating-jump-to-live` so it clears the primary
+/// horizontal scrollbar when `has_h_scrollbar` is true.
+pub fn calculate_jump_to_live_bottom_offset(has_h_scrollbar: bool) -> Pixels {
+    if has_h_scrollbar {
+        px(H_SCROLLBAR_TRACK_HEIGHT_PX + 12.0)
+    } else {
+        px(14.0)
+    }
 }
 
 /// Computes horizontal scrollbar thumb geometry. Returns `None` when content fits in viewport.
@@ -2233,7 +2395,31 @@ fn render_log_list(
             )
         };
         if !this.full_line_display || !event.modifiers.shift {
-            last_clamped_y_cell.set(read_clamped_vertical_scroll_y(handle));
+            let clamped_y = read_clamped_vertical_scroll_y(handle);
+            last_clamped_y_cell.set(clamped_y);
+            if should_evaluate_wheel_auto_scroll(
+                is_primary,
+                this.adb.is_streaming,
+                event.modifiers.shift,
+            ) {
+                let delta_y = f32::from(event.delta.pixel_delta(window.line_height()).y);
+                let max_y = f32::from(handle.0.borrow().base_handle.max_offset().height);
+                let row_h = log_row_height_px(f32::from(this.font_size));
+                let next_auto = resolve_wheel_auto_scroll(
+                    this.adb.auto_scroll,
+                    delta_y,
+                    clamped_y,
+                    max_y,
+                    row_h,
+                );
+                if next_auto != this.adb.auto_scroll {
+                    this.adb.auto_scroll = next_auto;
+                    if next_auto {
+                        this.adb.clear_unseen_live_lines();
+                    }
+                    cx.notify();
+                }
+            }
             return;
         }
         let pixel_delta = event.delta.pixel_delta(window.line_height());
@@ -4431,5 +4617,146 @@ mod tests {
             compute_shift_horizontal_scroll(-50.0, -10.0, 200.0, -100.0, 0.0),
             (-60.0, 0.0)
         );
+    }
+
+    #[test]
+    fn test_is_scroll_at_bottom_threshold_and_bounds() {
+        use super::{is_scroll_at_bottom, AUTO_SCROLL_BOTTOM_THRESHOLD_ROWS};
+
+        assert_eq!(AUTO_SCROLL_BOTTOM_THRESHOLD_ROWS, 1.5);
+        let row_h = 20.0; // threshold = 30.0px
+
+        // Non-overflowing viewports always count as at-bottom
+        for max_y in [0.0, 0.5, -10.0, f32::NAN, f32::INFINITY] {
+            assert!(is_scroll_at_bottom(0.0, max_y, row_h));
+        }
+
+        // Exact bottom (-max_y)
+        assert!(is_scroll_at_bottom(-500.0, 500.0, row_h));
+        // Within 1.5 * row_height (30.0px) of -500.0
+        assert!(is_scroll_at_bottom(-470.0, 500.0, row_h));
+        assert!(is_scroll_at_bottom(-485.0, 500.0, row_h));
+        // Just outside 1.5 * row_height
+        assert!(!is_scroll_at_bottom(-469.9, 500.0, row_h));
+        assert!(!is_scroll_at_bottom(0.0, 500.0, row_h));
+
+        // Non-finite offset returns false when list overflows
+        assert!(!is_scroll_at_bottom(f32::NAN, 500.0, row_h));
+        assert!(!is_scroll_at_bottom(f32::NEG_INFINITY, 500.0, row_h));
+
+        // Fallback 0.5px threshold when row_height_px is invalid
+        assert!(is_scroll_at_bottom(-499.6, 500.0, 0.0));
+        assert!(!is_scroll_at_bottom(-499.0, 500.0, -1.0));
+    }
+
+    #[test]
+    fn test_resolve_wheel_auto_scroll_gpui_sign_and_snap_back() {
+        use super::resolve_wheel_auto_scroll;
+
+        let row_h = 20.0;
+        let max_y = 500.0;
+
+        // GPUI pixel_delta.y > 0.0 scrolls UP -> immediate unpin
+        assert!(!resolve_wheel_auto_scroll(true, 1.0, -499.0, max_y, row_h));
+        assert!(!resolve_wheel_auto_scroll(false, 12.0, -200.0, max_y, row_h));
+
+        // GPUI pixel_delta.y < 0.0 scrolls DOWN:
+        // - if already following, stay following
+        assert!(resolve_wheel_auto_scroll(true, -12.0, -400.0, max_y, row_h));
+        // - if pinned far from bottom, stay pinned
+        assert!(!resolve_wheel_auto_scroll(false, -12.0, -400.0, max_y, row_h));
+        // - if pinned and reaches within 1.5 rows of bottom, snap back to true
+        assert!(resolve_wheel_auto_scroll(false, -12.0, -475.0, max_y, row_h));
+
+        // Zero / non-finite delta or non-overflowing viewport preserves current state
+        assert!(resolve_wheel_auto_scroll(true, 0.0, -100.0, max_y, row_h));
+        assert!(!resolve_wheel_auto_scroll(false, 0.0, -490.0, max_y, row_h));
+        assert!(resolve_wheel_auto_scroll(true, f32::NAN, -100.0, max_y, row_h));
+        assert!(resolve_wheel_auto_scroll(true, 24.0, 0.0, 0.5, row_h));
+        assert!(!resolve_wheel_auto_scroll(false, 24.0, 0.0, 0.0, row_h));
+    }
+
+    #[test]
+    fn test_compute_trimmed_scroll_y_preserves_anchor_and_clamps_top() {
+        use super::compute_trimmed_scroll_y;
+
+        // Normal shift keeps surviving lines stationary
+        assert_eq!(compute_trimmed_scroll_y(-4000.0, 50, 20.0), -3000.0);
+
+        // Over-trim clamps to +0.0 (no -0.0)
+        let over = compute_trimmed_scroll_y(-100.0, 50, 20.0);
+        assert_eq!(over.to_bits(), 0.0f32.to_bits());
+
+        let exact_zero = compute_trimmed_scroll_y(-0.0, 0, 20.0);
+        assert_eq!(exact_zero.to_bits(), 0.0f32.to_bits());
+
+        // Zero dropped_visible or invalid row_height preserves offset
+        assert_eq!(compute_trimmed_scroll_y(-500.0, 0, 20.0), -500.0);
+        assert_eq!(compute_trimmed_scroll_y(-500.0, 10, 0.0), -500.0);
+        assert_eq!(compute_trimmed_scroll_y(-500.0, 10, f32::NAN), -500.0);
+
+        // Non-finite current offset normalizes to 0.0
+        assert_eq!(
+            compute_trimmed_scroll_y(f32::NAN, 10, 20.0).to_bits(),
+            0.0f32.to_bits()
+        );
+    }
+
+    #[test]
+    fn test_jump_to_live_label_and_pill_visibility() {
+        use super::{
+            calculate_jump_to_live_bottom_offset, format_jump_to_live_label,
+            should_render_jump_to_live_pill, H_SCROLLBAR_TRACK_HEIGHT_PX,
+        };
+        use gpui::px;
+
+        assert_eq!(format_jump_to_live_label(0), "⬇ Jump to live");
+        assert_eq!(format_jump_to_live_label(1), "⬇ Jump to live (1 new)");
+        assert_eq!(format_jump_to_live_label(42), "⬇ Jump to live (42 new)");
+        assert_eq!(format_jump_to_live_label(9999), "⬇ Jump to live (9999 new)");
+        assert_eq!(
+            format_jump_to_live_label(10_000),
+            "⬇ Jump to live (9999+ new)"
+        );
+
+        // Truth table: is_streaming && !is_paused && !auto_scroll
+        for is_streaming in [false, true] {
+            for is_paused in [false, true] {
+                for auto_scroll in [false, true] {
+                    assert_eq!(
+                        should_render_jump_to_live_pill(is_streaming, is_paused, auto_scroll),
+                        is_streaming && !is_paused && !auto_scroll
+                    );
+                }
+            }
+        }
+
+        assert_eq!(
+            calculate_jump_to_live_bottom_offset(true),
+            px(H_SCROLLBAR_TRACK_HEIGHT_PX + 12.0)
+        );
+        assert_eq!(calculate_jump_to_live_bottom_offset(false), px(14.0));
+    }
+
+    #[test]
+    fn test_shift_wheel_non_interference_with_auto_scroll() {
+        use super::{compute_shift_horizontal_scroll, should_evaluate_wheel_auto_scroll};
+
+        // Shift+wheel must never trigger auto-scroll unpin/snap-back on primary or secondary panes
+        assert!(!should_evaluate_wheel_auto_scroll(true, true, true));
+        assert!(!should_evaluate_wheel_auto_scroll(false, true, true));
+        assert!(!should_evaluate_wheel_auto_scroll(true, false, true));
+
+        // Secondary pane and non-streaming views also do not mutate ADB auto-scroll
+        assert!(!should_evaluate_wheel_auto_scroll(false, true, false));
+        assert!(!should_evaluate_wheel_auto_scroll(true, false, false));
+
+        // Only unshifted primary-pane wheel during active streaming evaluates auto-scroll
+        assert!(should_evaluate_wheel_auto_scroll(true, true, false));
+
+        // Shift+wheel routes to horizontal scroll while preserving pinned vertical offset
+        let (next_x, restored_y) = compute_shift_horizontal_scroll(-20.0, 24.0, 300.0, -360.0, 800.0);
+        assert_eq!(next_x.to_bits(), 0.0f32.to_bits());
+        assert_eq!(restored_y, -360.0);
     }
 }

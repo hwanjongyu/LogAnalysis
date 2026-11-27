@@ -85,6 +85,7 @@ impl LogAnalysisWorkspace {
         }
         let outcome = format_search_outcome(search_res);
         if let Some((visible_row, real_idx)) = outcome.matched_location {
+            self.pause_adb_auto_scroll_for_inspection();
             self.selection.select(visible_row, real_idx);
             self.split_view.active_pane_is_secondary = false;
             self.scroll_handle

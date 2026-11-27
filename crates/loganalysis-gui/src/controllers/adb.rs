@@ -14,6 +14,7 @@ pub struct AdbController {
     pub is_streaming: bool,
     pub is_paused: bool,
     pub auto_scroll: bool,
+    pub unseen_live_lines: usize,
     pub paused_buffer: VecDeque<Vec<String>>,
     pub paused_line_count: usize,
 }
@@ -38,6 +39,16 @@ impl AdbController {
         self.device_details.iter().find(|d| &d.serial == serial)
     }
 
+    /// Clears the accumulated unseen live line counter (e.g., on follow resume or stream end).
+    pub fn clear_unseen_live_lines(&mut self) {
+        self.unseen_live_lines = 0;
+    }
+
+    /// Increments the unseen live line counter using saturating arithmetic.
+    pub fn record_unseen_live_lines(&mut self, count: usize) {
+        self.unseen_live_lines = self.unseen_live_lines.saturating_add(count);
+    }
+
     /// Stops any active ADB stream handle and clears streaming/pause state.
     pub fn stop_stream(&mut self) {
         if let Some(handle) = self.stream_handle.take() {
@@ -46,6 +57,7 @@ impl AdbController {
         self.is_streaming = false;
         self.is_paused = false;
         self.clear_paused_buffer();
+        self.clear_unseen_live_lines();
     }
 
     /// Resets paused streaming buffer.
@@ -63,6 +75,7 @@ impl AdbController {
             is_streaming: self.is_streaming,
             is_stream_paused: self.is_paused,
             auto_scroll: self.auto_scroll,
+            unseen_live_lines: self.unseen_live_lines,
             paused_stream_line_count: self.paused_line_count,
         }
     }
@@ -99,5 +112,31 @@ mod tests {
         assert!(!controller.is_paused);
         assert_eq!(controller.paused_line_count, 0);
         assert!(controller.paused_buffer.is_empty());
+    }
+
+    #[test]
+    fn test_adb_controller_unseen_live_lines_lifecycle() {
+        let mut controller = AdbController::new();
+        assert_eq!(controller.unseen_live_lines, 0);
+        assert_eq!(controller.state().unseen_live_lines, 0);
+
+        controller.record_unseen_live_lines(5);
+        assert_eq!(controller.unseen_live_lines, 5);
+        assert_eq!(controller.state().unseen_live_lines, 5);
+
+        controller.record_unseen_live_lines(usize::MAX);
+        assert_eq!(controller.unseen_live_lines, usize::MAX);
+        assert_eq!(controller.state().unseen_live_lines, usize::MAX);
+
+        controller.clear_unseen_live_lines();
+        assert_eq!(controller.unseen_live_lines, 0);
+        assert_eq!(controller.state().unseen_live_lines, 0);
+
+        controller.is_streaming = true;
+        controller.record_unseen_live_lines(42);
+        assert_eq!(controller.state().unseen_live_lines, 42);
+        controller.stop_stream();
+        assert_eq!(controller.unseen_live_lines, 0);
+        assert_eq!(controller.state().unseen_live_lines, 0);
     }
 }

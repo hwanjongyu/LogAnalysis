@@ -126,6 +126,7 @@ impl LogAnalysisWorkspace {
 
     /// Selects a log row and updates status line attribution
     pub fn select_log_row(&mut self, visible_idx: usize, source_idx: usize, cx: &mut Context<Self>) {
+        self.pause_adb_auto_scroll_for_inspection();
         self.selection.select(visible_idx, source_idx);
         self.split_view.active_pane_is_secondary = false;
         self.input_focus = InputFocusTarget::None;

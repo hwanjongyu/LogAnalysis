@@ -68,6 +68,7 @@ impl LogAnalysisWorkspace {
             if let Some(vis_row) =
                 find_visible_row_for_source_idx(&res.visible_indices, target_source_idx)
             {
+                self.pause_adb_auto_scroll_for_inspection();
                 self.selection.select(vis_row, target_source_idx);
                 self.split_view.active_pane_is_secondary = false;
                 self.scroll_handle
@@ -109,6 +110,7 @@ impl LogAnalysisWorkspace {
             if let Some(vis_row) =
                 find_visible_row_for_source_idx(&res.visible_indices, target_source_idx)
             {
+                self.pause_adb_auto_scroll_for_inspection();
                 self.selection.select(vis_row, target_source_idx);
                 self.split_view.active_pane_is_secondary = false;
                 self.scroll_handle
@@ -234,6 +236,7 @@ impl LogAnalysisWorkspace {
             if let Some(vis_row) =
                 find_visible_row_for_source_idx(&res.visible_indices, target_source_idx)
             {
+                self.pause_adb_auto_scroll_for_inspection();
                 self.selection.select(vis_row, target_source_idx);
                 self.split_view.active_pane_is_secondary = false;
                 self.scroll_handle

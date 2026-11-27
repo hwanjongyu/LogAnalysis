@@ -104,6 +104,7 @@ pub struct AdbStreamState {
     pub is_streaming: bool,
     pub is_stream_paused: bool,
     pub auto_scroll: bool,
+    pub unseen_live_lines: usize,
     pub paused_stream_line_count: usize,
 }
 
