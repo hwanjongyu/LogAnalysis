@@ -6,7 +6,7 @@ use super::LogAnalysisWorkspace;
 
 pub const FACET_FILTER_PALETTE: [&str; 5] = ["Cyan", "Green", "Orchid", "Yellow", "Blue"];
 
-/// Default filter dock width in logical pixels when docked on the left.
+/// Default filter dock width in logical pixels when docked on the left or right.
 pub const DEFAULT_FILTER_DOCK_WIDTH: f32 = 310.0;
 /// Default filter dock height in logical pixels when docked at the bottom.
 pub const DEFAULT_FILTER_DOCK_HEIGHT: f32 = 220.0;
@@ -29,6 +29,26 @@ pub fn clamp_filter_dock_width(start_width: f32, delta: f32) -> f32 {
 #[inline]
 pub fn clamp_filter_dock_height(start_height: f32, delta: f32) -> f32 {
     (start_height + delta).clamp(MIN_FILTER_DOCK_HEIGHT, MAX_FILTER_DOCK_HEIGHT)
+}
+
+/// Computes the signed resize delta (positive expands the dock, negative shrinks it)
+/// from pointer start and current coordinates for the given dock position.
+#[inline]
+pub fn compute_filter_dock_resize_delta(
+    position: FilterPanelPosition,
+    start_x: f32,
+    current_x: f32,
+    start_y: f32,
+    current_y: f32,
+) -> f32 {
+    match position {
+        // Dragging upwards decreases Y, expanding bottom dock height.
+        FilterPanelPosition::Bottom => start_y - current_y,
+        // Dragging rightwards increases X, expanding left dock width.
+        FilterPanelPosition::Left => current_x - start_x,
+        // Dragging leftwards decreases X, expanding right dock width.
+        FilterPanelPosition::Right => start_x - current_x,
+    }
 }
 
 /// Returns the default `(width, height)` preset dimensions for the filter dock.
@@ -163,22 +183,28 @@ impl LogAnalysisWorkspace {
         let current_x: f32 = current_pos.x.into();
         let start_y: f32 = start_pos.y.into();
         let current_y: f32 = current_pos.y.into();
+        let delta = compute_filter_dock_resize_delta(
+            self.filter_panel_position,
+            start_x,
+            current_x,
+            start_y,
+            current_y,
+        );
 
-        if self.filter_panel_position == FilterPanelPosition::Bottom {
-            // Dragging upwards decreases Y, expanding bottom dock height
-            let delta = start_y - current_y;
-            let new_height = clamp_filter_dock_height(self.filter_dock_drag_start_size, delta);
-            if (self.filter_dock_height - new_height).abs() > 0.5 {
-                self.filter_dock_height = new_height;
-                cx.notify();
+        match self.filter_panel_position {
+            FilterPanelPosition::Bottom => {
+                let new_height = clamp_filter_dock_height(self.filter_dock_drag_start_size, delta);
+                if (self.filter_dock_height - new_height).abs() > 0.5 {
+                    self.filter_dock_height = new_height;
+                    cx.notify();
+                }
             }
-        } else {
-            // Dragging rightwards increases X, expanding left dock width
-            let delta = current_x - start_x;
-            let new_width = clamp_filter_dock_width(self.filter_dock_drag_start_size, delta);
-            if (self.filter_dock_width - new_width).abs() > 0.5 {
-                self.filter_dock_width = new_width;
-                cx.notify();
+            FilterPanelPosition::Left | FilterPanelPosition::Right => {
+                let new_width = clamp_filter_dock_width(self.filter_dock_drag_start_size, delta);
+                if (self.filter_dock_width - new_width).abs() > 0.5 {
+                    self.filter_dock_width = new_width;
+                    cx.notify();
+                }
             }
         }
     }
@@ -250,9 +276,11 @@ impl LogAnalysisWorkspace {
 mod tests {
     use super::{
         apply_facet_filter_to_tab, clamp_filter_dock_height, clamp_filter_dock_width,
-        default_filter_dock_size, DEFAULT_FILTER_DOCK_HEIGHT, DEFAULT_FILTER_DOCK_WIDTH,
-        FACET_FILTER_PALETTE,
+        compute_filter_dock_resize_delta, default_filter_dock_size, DEFAULT_FILTER_DOCK_HEIGHT,
+        DEFAULT_FILTER_DOCK_WIDTH, FACET_FILTER_PALETTE, MAX_FILTER_DOCK_WIDTH,
+        MIN_FILTER_DOCK_WIDTH,
     };
+    use crate::types::FilterPanelPosition;
     use loganalysis_core::{evaluate_contrast, parse_color_spec, ContrastLevel, FilterTabData};
 
     #[test]
@@ -326,5 +354,146 @@ mod tests {
         assert_eq!(clamp_filter_dock_width(310.0, 999.0), 800.0);
         assert_eq!(clamp_filter_dock_height(220.0, -300.0), 100.0);
         assert_eq!(clamp_filter_dock_height(220.0, 1000.0), 700.0);
+    }
+
+    #[test]
+    fn test_filter_panel_position_cycle_and_metadata() {
+        assert_eq!(FilterPanelPosition::default(), FilterPanelPosition::Bottom);
+
+        assert_eq!(FilterPanelPosition::Bottom.next(), FilterPanelPosition::Left);
+        assert_eq!(FilterPanelPosition::Left.next(), FilterPanelPosition::Right);
+        assert_eq!(
+            FilterPanelPosition::Right.next(),
+            FilterPanelPosition::Bottom
+        );
+
+        assert!(!FilterPanelPosition::Bottom.is_side());
+        assert!(FilterPanelPosition::Left.is_side());
+        assert!(FilterPanelPosition::Right.is_side());
+
+        assert_eq!(FilterPanelPosition::Bottom.menu_label(), "Dock: Bottom");
+        assert_eq!(FilterPanelPosition::Left.menu_label(), "Dock: Left");
+        assert_eq!(FilterPanelPosition::Right.menu_label(), "Dock: Right");
+
+        assert_eq!(
+            FilterPanelPosition::Bottom.status_message(),
+            "Filter Panel docked to BOTTOM"
+        );
+        assert_eq!(
+            FilterPanelPosition::Left.status_message(),
+            "Filter Panel docked to LEFT"
+        );
+        assert_eq!(
+            FilterPanelPosition::Right.status_message(),
+            "Filter Panel docked to RIGHT"
+        );
+    }
+
+    #[test]
+    fn test_compute_filter_dock_resize_delta_signed() {
+        // Bottom: dragging upwards expands (+), downwards shrinks (-)
+        assert_eq!(
+            compute_filter_dock_resize_delta(
+                FilterPanelPosition::Bottom,
+                0.0,
+                0.0,
+                500.0,
+                440.0
+            ),
+            60.0
+        );
+        assert_eq!(
+            compute_filter_dock_resize_delta(
+                FilterPanelPosition::Bottom,
+                0.0,
+                0.0,
+                500.0,
+                545.0
+            ),
+            -45.0
+        );
+
+        // Left: dragging rightwards expands (+), leftwards shrinks (-)
+        assert_eq!(
+            compute_filter_dock_resize_delta(
+                FilterPanelPosition::Left,
+                310.0,
+                370.0,
+                0.0,
+                0.0
+            ),
+            60.0
+        );
+        assert_eq!(
+            compute_filter_dock_resize_delta(
+                FilterPanelPosition::Left,
+                310.0,
+                265.0,
+                0.0,
+                0.0
+            ),
+            -45.0
+        );
+
+        // Right: dragging leftwards expands (+), rightwards shrinks (-)
+        assert_eq!(
+            compute_filter_dock_resize_delta(
+                FilterPanelPosition::Right,
+                900.0,
+                840.0,
+                0.0,
+                0.0
+            ),
+            60.0
+        );
+        assert_eq!(
+            compute_filter_dock_resize_delta(
+                FilterPanelPosition::Right,
+                900.0,
+                945.0,
+                0.0,
+                0.0
+            ),
+            -45.0
+        );
+    }
+
+    #[test]
+    fn test_right_dock_resize_clamping() {
+        let expand_delta = compute_filter_dock_resize_delta(
+            FilterPanelPosition::Right,
+            900.0,
+            800.0,
+            0.0,
+            0.0,
+        );
+        assert_eq!(
+            clamp_filter_dock_width(DEFAULT_FILTER_DOCK_WIDTH, expand_delta),
+            410.0
+        );
+
+        let over_expand_delta = compute_filter_dock_resize_delta(
+            FilterPanelPosition::Right,
+            900.0,
+            100.0,
+            0.0,
+            0.0,
+        );
+        assert_eq!(
+            clamp_filter_dock_width(DEFAULT_FILTER_DOCK_WIDTH, over_expand_delta),
+            MAX_FILTER_DOCK_WIDTH
+        );
+
+        let over_shrink_delta = compute_filter_dock_resize_delta(
+            FilterPanelPosition::Right,
+            900.0,
+            1300.0,
+            0.0,
+            0.0,
+        );
+        assert_eq!(
+            clamp_filter_dock_width(DEFAULT_FILTER_DOCK_WIDTH, over_shrink_delta),
+            MIN_FILTER_DOCK_WIDTH
+        );
     }
 }

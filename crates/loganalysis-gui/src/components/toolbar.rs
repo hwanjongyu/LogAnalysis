@@ -4,7 +4,6 @@ use loganalysis_core::LogSource;
 
 use crate::components::tooltip::render_tooltip;
 use crate::theme::Theme;
-use crate::types::FilterPanelPosition;
 use crate::workspace::LogAnalysisWorkspace;
 
 pub fn render_kbd_badge(shortcut: &'static str, theme: Theme) -> impl IntoElement {
@@ -739,7 +738,7 @@ pub fn render_overflow_menu(
                     .bg(theme.border_subtle)
                     .my(px(2.0)),
             )
-            // Item 4: Dock Position: Bottom / Left (Ctrl+Shift+L)
+            // Item 4: Dock Position: Bottom / Left / Right (Ctrl+Shift+L)
             .child(
                 div()
                     .id("menu-item-toggle-dock")
@@ -760,13 +759,7 @@ pub fn render_overflow_menu(
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_primary)
-                            .child(
-                                if workspace.filter_panel_position == FilterPanelPosition::Bottom {
-                                    "Dock: Bottom"
-                                } else {
-                                    "Dock: Left"
-                                },
-                            ),
+                            .child(workspace.filter_panel_position.menu_label()),
                     )
                     .child(render_kbd_badge("Ctrl+Shift+L", theme)),
             )

@@ -228,7 +228,7 @@ pub fn get_palette_commands() -> Vec<PaletteCommand> {
         },
         PaletteCommand {
             id: PaletteCommandId::ToggleFilterPanelPosition,
-            title: "View: Toggle Filter Dock Position (Bottom / Left)",
+            title: "View: Toggle Filter Dock Position (Bottom / Left / Right)",
             category: "VIEW",
             shortcut: Some("Ctrl+Shift+L"),
         },

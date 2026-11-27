@@ -13,9 +13,9 @@ pub mod updater;
 
 pub use dock::{
     apply_facet_filter_to_tab, clamp_filter_dock_height, clamp_filter_dock_width,
-    compute_facet_tags, default_filter_dock_size, DEFAULT_FILTER_DOCK_HEIGHT,
-    DEFAULT_FILTER_DOCK_WIDTH, FACET_FILTER_PALETTE, MAX_FILTER_DOCK_HEIGHT, MAX_FILTER_DOCK_WIDTH,
-    MIN_FILTER_DOCK_HEIGHT, MIN_FILTER_DOCK_WIDTH,
+    compute_facet_tags, compute_filter_dock_resize_delta, default_filter_dock_size,
+    DEFAULT_FILTER_DOCK_HEIGHT, DEFAULT_FILTER_DOCK_WIDTH, FACET_FILTER_PALETTE,
+    MAX_FILTER_DOCK_HEIGHT, MAX_FILTER_DOCK_WIDTH, MIN_FILTER_DOCK_HEIGHT, MIN_FILTER_DOCK_WIDTH,
 };
 pub use filters::{
     compute_drop_target_index, remap_editing_index_on_delete, remap_editing_index_on_duplicate,
@@ -1595,17 +1595,11 @@ impl LogAnalysisWorkspace {
         cx.notify();
     }
 
-    /// Toggles filter panel dock position between Left and Bottom
+    /// Cycles filter panel dock position through Bottom -> Left -> Right -> Bottom
     pub fn toggle_filter_panel_position(&mut self, cx: &mut Context<Self>) {
         self.clear_filter_drag_state_fields();
-        self.filter_panel_position = match self.filter_panel_position {
-            FilterPanelPosition::Left => FilterPanelPosition::Bottom,
-            FilterPanelPosition::Bottom => FilterPanelPosition::Left,
-        };
-        self.status_text = match self.filter_panel_position {
-            FilterPanelPosition::Left => "Filter Panel docked to LEFT".into(),
-            FilterPanelPosition::Bottom => "Filter Panel docked to BOTTOM".into(),
-        };
+        self.filter_panel_position = self.filter_panel_position.next();
+        self.status_text = self.filter_panel_position.status_message().into();
         cx.notify();
     }
 

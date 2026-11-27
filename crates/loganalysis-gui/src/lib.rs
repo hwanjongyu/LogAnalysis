@@ -246,7 +246,6 @@ impl Render for LogAnalysisWorkspace {
         }
 
         let theme = self.theme;
-        let is_bottom_dock = self.filter_panel_position == FilterPanelPosition::Bottom;
         let is_csd = components::titlebar::should_render_csd(window);
         let is_floating = !window.is_maximized();
 
@@ -271,8 +270,8 @@ impl Render for LogAnalysisWorkspace {
 
         let content_area =
             if workspace_shows_filter_dock(self.is_zen_mode, self.is_filter_dock_visible) {
-                if !is_bottom_dock {
-                    div()
+                match self.filter_panel_position {
+                    FilterPanelPosition::Left => div()
                         .flex_1()
                         .h_full()
                         .flex()
@@ -281,9 +280,18 @@ impl Render for LogAnalysisWorkspace {
                         .when(self.is_resizing_filter_dock, |s| s.cursor_col_resize())
                         .child(filter_panel_el)
                         .child(filter_splitter_el)
+                        .child(log_viewport_el),
+                    FilterPanelPosition::Right => div()
+                        .flex_1()
+                        .h_full()
+                        .flex()
+                        .flex_row()
+                        .overflow_hidden()
+                        .when(self.is_resizing_filter_dock, |s| s.cursor_col_resize())
                         .child(log_viewport_el)
-                } else {
-                    div()
+                        .child(filter_splitter_el)
+                        .child(filter_panel_el),
+                    FilterPanelPosition::Bottom => div()
                         .flex_1()
                         .h_full()
                         .flex()
@@ -292,7 +300,7 @@ impl Render for LogAnalysisWorkspace {
                         .when(self.is_resizing_filter_dock, |s| s.cursor_row_resize())
                         .child(log_viewport_el)
                         .child(filter_splitter_el)
-                        .child(filter_panel_el)
+                        .child(filter_panel_el),
                 }
             } else {
                 div()

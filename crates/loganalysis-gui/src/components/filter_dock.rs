@@ -988,6 +988,7 @@ pub fn render_filter_dock_splitter(
         .when(!is_bottom_dock, |s| {
             s.w(px(4.0))
                 .h_full()
+                .flex_shrink_0()
                 .cursor_col_resize()
                 .bg(if is_resizing {
                     theme.accent
@@ -1027,6 +1028,7 @@ pub fn render_filter_dock(
 ) -> impl IntoElement {
     let theme = workspace.theme;
     let is_bottom_dock = workspace.filter_panel_position == FilterPanelPosition::Bottom;
+    let is_right_dock = workspace.filter_panel_position == FilterPanelPosition::Right;
     let is_compact = is_compact_filter_row(is_bottom_dock, workspace.filter_dock_width);
     let show_edit_btn =
         should_show_inline_edit_button(is_bottom_dock, workspace.filter_dock_width);
@@ -1041,7 +1043,9 @@ pub fn render_filter_dock(
         .flex_col()
         .overflow_hidden()
         .when(!is_bottom_dock, |s| {
-            s.w(px(workspace.filter_dock_width)).h_full()
+            s.w(px(workspace.filter_dock_width))
+                .h_full()
+                .flex_shrink_0()
         })
         .when(is_bottom_dock, |s| {
             s.w_full().h(px(workspace.filter_dock_height)).flex_shrink_0()
@@ -1058,6 +1062,7 @@ pub fn render_filter_dock(
                 .items_center()
                 .justify_between()
                 .px(px(6.0))
+                .when(is_right_dock, |s| s.pr(px(8.0)))
                 .flex_shrink_0()
                 .child(
                     div()
@@ -1153,6 +1158,7 @@ pub fn render_filter_dock(
                 .h(px(FILTER_DOCK_TOOLBAR_HEIGHT_PX))
                 .w_full()
                 .px(px(6.0))
+                .when(is_right_dock, |s| s.pr(px(8.0)))
                 .gap_1p5()
                 .flex_shrink_0()
                 .border_b_1()

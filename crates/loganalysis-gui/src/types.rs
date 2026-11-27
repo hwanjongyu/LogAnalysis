@@ -4,6 +4,44 @@ pub enum FilterPanelPosition {
     Left,
     #[default]
     Bottom,
+    Right,
+}
+
+impl FilterPanelPosition {
+    /// Returns the next dock position in the cycle `Bottom -> Left -> Right -> Bottom`.
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Bottom => Self::Left,
+            Self::Left => Self::Right,
+            Self::Right => Self::Bottom,
+        }
+    }
+
+    /// Returns `true` when the filter panel is docked horizontally on a side (`Left` or `Right`).
+    pub const fn is_side(self) -> bool {
+        match self {
+            Self::Left | Self::Right => true,
+            Self::Bottom => false,
+        }
+    }
+
+    /// Returns the compact overflow menu label representing the current dock position.
+    pub const fn menu_label(self) -> &'static str {
+        match self {
+            Self::Bottom => "Dock: Bottom",
+            Self::Left => "Dock: Left",
+            Self::Right => "Dock: Right",
+        }
+    }
+
+    /// Returns the status bar feedback text announced after docking to this position.
+    pub const fn status_message(self) -> &'static str {
+        match self {
+            Self::Bottom => "Filter Panel docked to BOTTOM",
+            Self::Left => "Filter Panel docked to LEFT",
+            Self::Right => "Filter Panel docked to RIGHT",
+        }
+    }
 }
 
 /// Target text input currently receiving keyboard events.

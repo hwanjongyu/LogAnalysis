@@ -113,12 +113,24 @@ fn test_command_palette_catalog_and_fuzzy_search() {
     assert!(!theme_matches.is_empty());
     assert_eq!(theme_matches[0].0.id, PaletteCommandId::ToggleTheme);
 
-    // Subsequence acronym search: "vtp" -> "View: Toggle Filter Dock Position"
+    // Subsequence acronym search: "vtp" -> "View: Toggle Filter Dock Position (Bottom / Left / Right)"
     let vtp_matches: Vec<_> = commands
         .iter()
         .filter_map(|c| fuzzy_match("vtp", c.title).map(|score| (c, score)))
         .collect();
     assert!(!vtp_matches.is_empty());
+    assert!(vtp_matches
+        .iter()
+        .any(|(c, _)| c.id == PaletteCommandId::ToggleFilterPanelPosition));
+
+    // Subsequence search: "dock right" -> "View: Toggle Filter Dock Position (Bottom / Left / Right)"
+    let dock_right_matches: Vec<_> = commands
+        .iter()
+        .filter_map(|c| fuzzy_match("dock right", c.title).map(|score| (c, score)))
+        .collect();
+    assert!(dock_right_matches
+        .iter()
+        .any(|(c, _)| c.id == PaletteCommandId::ToggleFilterPanelPosition));
 
     // Non-matching query returns empty
     let none_matches: Vec<_> = commands
@@ -786,6 +798,49 @@ fn test_resizable_filter_dock_clamping_and_reset() {
 }
 
 #[test]
+fn test_filter_panel_position_right_cycle_and_resize_delta() {
+    use loganalysis_gui::types::FilterPanelPosition;
+    use loganalysis_gui::workspace::{
+        clamp_filter_dock_width, compute_filter_dock_resize_delta, DEFAULT_FILTER_DOCK_WIDTH,
+    };
+
+    // Single toggle cycle: Bottom -> Left -> Right -> Bottom
+    let pos = FilterPanelPosition::default();
+    assert_eq!(pos, FilterPanelPosition::Bottom);
+    assert!(!pos.is_side());
+    assert_eq!(pos.menu_label(), "Dock: Bottom");
+
+    let pos = pos.next();
+    assert_eq!(pos, FilterPanelPosition::Left);
+    assert!(pos.is_side());
+    assert_eq!(pos.menu_label(), "Dock: Left");
+    assert_eq!(pos.status_message(), "Filter Panel docked to LEFT");
+
+    let pos = pos.next();
+    assert_eq!(pos, FilterPanelPosition::Right);
+    assert!(pos.is_side());
+    assert_eq!(pos.menu_label(), "Dock: Right");
+    assert_eq!(pos.status_message(), "Filter Panel docked to RIGHT");
+
+    let pos = pos.next();
+    assert_eq!(pos, FilterPanelPosition::Bottom);
+    assert!(!pos.is_side());
+    assert_eq!(pos.menu_label(), "Dock: Bottom");
+    assert_eq!(pos.status_message(), "Filter Panel docked to BOTTOM");
+
+    // Right dock signed delta: dragging left expands (+), dragging right shrinks (-)
+    let expand =
+        compute_filter_dock_resize_delta(FilterPanelPosition::Right, 1000.0, 910.0, 200.0, 200.0);
+    assert_eq!(expand, 90.0);
+    assert_eq!(clamp_filter_dock_width(DEFAULT_FILTER_DOCK_WIDTH, expand), 400.0);
+
+    let shrink =
+        compute_filter_dock_resize_delta(FilterPanelPosition::Right, 1000.0, 1050.0, 200.0, 200.0);
+    assert_eq!(shrink, -50.0);
+    assert_eq!(clamp_filter_dock_width(DEFAULT_FILTER_DOCK_WIDTH, shrink), 260.0);
+}
+
+#[test]
 fn test_overflow_menu_state_and_escape_priority() {
     use gpui::px;
     use loganalysis_gui::components::log_view::calculate_selection_bar_top;
@@ -1272,8 +1327,10 @@ fn test_milestone4_collapsible_timeline_and_zen_focus_mode() {
         .expect("ToggleFilterPanelPosition must exist");
     assert_eq!(
         dock_pos_cmd.title,
-        "View: Toggle Filter Dock Position (Bottom / Left)"
+        "View: Toggle Filter Dock Position (Bottom / Left / Right)"
     );
+    assert!(fuzzy_match("vtp", dock_pos_cmd.title).is_some());
+    assert!(fuzzy_match("dock right", dock_pos_cmd.title).is_some());
 
     let next_bm_cmd = commands
         .iter()
