@@ -52,7 +52,8 @@ pub fn is_valid_device_serial(serial: &str) -> bool {
     if s.is_empty() || s.starts_with('-') {
         return false;
     }
-    s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' || c == ':')
+    s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' || c == ':')
 }
 
 /// Parses the output of `adb devices -l` into a list of structured `AdbDeviceInfo` entries.
@@ -60,7 +61,10 @@ pub fn parse_adb_devices_output(stdout: &str) -> Vec<AdbDeviceInfo> {
     let mut devices = Vec::new();
     for line in stdout.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("List of devices attached") || trimmed.starts_with('*') {
+        if trimmed.is_empty()
+            || trimmed.starts_with("List of devices attached")
+            || trimmed.starts_with('*')
+        {
             continue;
         }
 
@@ -138,10 +142,7 @@ fn abort_output_limit(
 /// Executes `cmd` with captured stdout and an enforced wall-clock `timeout`.
 /// Uses a dedicated pipe-reader thread and bounded crossbeam channel so pipe reads
 /// cannot block timeout enforcement on any platform (Linux, macOS, Windows).
-pub fn run_command_with_timeout(
-    mut cmd: Command,
-    timeout: Duration,
-) -> Result<Vec<u8>, AdbError> {
+pub fn run_command_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Vec<u8>, AdbError> {
     let start_time = Instant::now();
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::null());

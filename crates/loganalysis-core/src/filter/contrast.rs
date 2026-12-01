@@ -38,7 +38,7 @@ pub fn contrast_ratio(bg_hex: u32, fg_hex: u32) -> f64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContrastLevel {
     Pass,
-    Warning, // CR in [3.0, 4.5)
+    Warning,  // CR in [3.0, 4.5)
     Critical, // CR < 3.0
 }
 

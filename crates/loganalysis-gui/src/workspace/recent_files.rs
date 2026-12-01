@@ -8,8 +8,7 @@ pub const MAX_RECENT_FILES: usize = 10;
 pub const MAX_RECENT_FILES_BYTES: usize = 1024 * 1024;
 
 static RECENT_FILES_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-static RECENT_FILES_SAVE_GEN: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+static RECENT_FILES_SAVE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Inserts `path` at the front of `recent_files`, deduplicating and capping at `MAX_RECENT_FILES` entries.
 pub fn push_recent_path(recent_files: &mut Vec<std::path::PathBuf>, path: std::path::PathBuf) {
@@ -30,8 +29,7 @@ pub fn remove_recent_path(
 
 impl LogAnalysisWorkspace {
     fn collapse_recent_workspaces_if_needed(&mut self) {
-        if self.recent_files.len()
-            <= crate::components::log_view::RECENT_WORKSPACES_COLLAPSED_COUNT
+        if self.recent_files.len() <= crate::components::log_view::RECENT_WORKSPACES_COLLAPSED_COUNT
         {
             self.is_recent_workspaces_expanded = false;
             self.recent_workspaces_scroll_handle
@@ -90,9 +88,8 @@ impl LogAnalysisWorkspace {
                         .retain(|p| p != &raw_path && p != &canonical);
                     push_recent_path(&mut workspace.recent_files, canonical);
                     workspace.collapse_recent_workspaces_if_needed();
-                    let save_gen = RECENT_FILES_SAVE_GEN
-                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-                        + 1;
+                    let save_gen =
+                        RECENT_FILES_SAVE_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                     snapshot_to_save = Some((workspace.recent_files.clone(), save_gen));
                     cx.notify();
                 });
@@ -116,8 +113,7 @@ impl LogAnalysisWorkspace {
         }
         self.recent_files_gen = self.recent_files_gen.wrapping_add(1);
         self.collapse_recent_workspaces_if_needed();
-        let save_gen =
-            RECENT_FILES_SAVE_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let save_gen = RECENT_FILES_SAVE_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let snapshot = self.recent_files.clone();
         cx.notify();
 
@@ -143,8 +139,7 @@ impl LogAnalysisWorkspace {
             .set_offset(Point::default());
         self.recent_workspaces_last_offset_y = 0.0;
         self.is_dragging_recent_scrollbar = false;
-        let save_gen =
-            RECENT_FILES_SAVE_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let save_gen = RECENT_FILES_SAVE_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         cx.notify();
 
         cx.spawn(move |_this: WeakEntity<Self>, cx: &mut AsyncApp| {
@@ -181,7 +176,11 @@ where
     let non_empty = |key: &str| get_env(key).filter(|s| !s.is_empty());
     if is_windows {
         if let Some(appdata) = non_empty("APPDATA") {
-            Some(std::path::PathBuf::from(appdata).join("loganalysis").join(name))
+            Some(
+                std::path::PathBuf::from(appdata)
+                    .join("loganalysis")
+                    .join(name),
+            )
         } else if let Some(local_appdata) = non_empty("LOCALAPPDATA") {
             Some(
                 std::path::PathBuf::from(local_appdata)
@@ -216,8 +215,11 @@ where
                 .join(name),
         )
     } else {
-        non_empty("APPDATA")
-            .map(|appdata| std::path::PathBuf::from(appdata).join("loganalysis").join(name))
+        non_empty("APPDATA").map(|appdata| {
+            std::path::PathBuf::from(appdata)
+                .join("loganalysis")
+                .join(name)
+        })
     }
 }
 
@@ -297,7 +299,10 @@ mod tests {
         }
         assert_eq!(recent.len(), MAX_RECENT_FILES);
         assert_eq!(recent[0], PathBuf::from("/tmp/file12.log"));
-        assert_eq!(recent[MAX_RECENT_FILES - 1], PathBuf::from("/tmp/file3.log"));
+        assert_eq!(
+            recent[MAX_RECENT_FILES - 1],
+            PathBuf::from("/tmp/file3.log")
+        );
 
         push_recent_path(&mut recent, PathBuf::from("/tmp/file5.log"));
         assert_eq!(recent.len(), MAX_RECENT_FILES);
@@ -307,7 +312,10 @@ mod tests {
     #[test]
     fn test_remove_recent_path() {
         let mut empty: Vec<PathBuf> = Vec::new();
-        assert!(!remove_recent_path(&mut empty, &PathBuf::from("/tmp/a.log")));
+        assert!(!remove_recent_path(
+            &mut empty,
+            &PathBuf::from("/tmp/a.log")
+        ));
         assert!(empty.is_empty());
 
         let p1 = PathBuf::from("/tmp/1.log");
@@ -317,7 +325,10 @@ mod tests {
         let mut recent = vec![p1.clone(), p2.clone(), p3.clone(), p4.clone()];
 
         // Non-existent target leaves list unchanged
-        assert!(!remove_recent_path(&mut recent, &PathBuf::from("/tmp/missing.log")));
+        assert!(!remove_recent_path(
+            &mut recent,
+            &PathBuf::from("/tmp/missing.log")
+        ));
         assert_eq!(recent, vec![p1.clone(), p2.clone(), p3.clone(), p4.clone()]);
 
         // Remove middle entry
@@ -379,9 +390,7 @@ mod tests {
 
     #[test]
     fn test_load_recent_files_rejects_oversized_and_serialized_save_skips_stale_gen() {
-        use super::{
-            save_recent_files_to_path_serialized_with, MAX_RECENT_FILES_BYTES,
-        };
+        use super::{save_recent_files_to_path_serialized_with, MAX_RECENT_FILES_BYTES};
         use std::sync::atomic::AtomicU64;
         use std::sync::Mutex;
 
@@ -432,7 +441,11 @@ mod tests {
         });
         assert_eq!(
             p,
-            Some(PathBuf::from("/xdg").join("loganalysis").join("recent.json"))
+            Some(
+                PathBuf::from("/xdg")
+                    .join("loganalysis")
+                    .join("recent.json")
+            )
         );
 
         let p = config_file_path_from_env_for_os("recent.json", false, |k| match k {

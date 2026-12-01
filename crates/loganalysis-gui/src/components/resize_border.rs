@@ -30,9 +30,12 @@ pub fn render_window_resize_borders(
             .w(CORNER_SIZE)
             .h(CORNER_SIZE)
             .cursor_nwse_resize()
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, window, _| {
-                window.start_window_resize(ResizeEdge::TopLeft);
-            })),
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, window, _| {
+                    window.start_window_resize(ResizeEdge::TopLeft);
+                }),
+            ),
         div()
             .id("resize-corner-top-right")
             .absolute()
@@ -41,9 +44,12 @@ pub fn render_window_resize_borders(
             .w(CORNER_SIZE)
             .h(CORNER_SIZE)
             .cursor_nesw_resize()
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, window, _| {
-                window.start_window_resize(ResizeEdge::TopRight);
-            })),
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, window, _| {
+                    window.start_window_resize(ResizeEdge::TopRight);
+                }),
+            ),
         div()
             .id("resize-corner-bottom-left")
             .absolute()
@@ -52,9 +58,12 @@ pub fn render_window_resize_borders(
             .w(CORNER_SIZE)
             .h(CORNER_SIZE)
             .cursor_nesw_resize()
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, window, _| {
-                window.start_window_resize(ResizeEdge::BottomLeft);
-            })),
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, window, _| {
+                    window.start_window_resize(ResizeEdge::BottomLeft);
+                }),
+            ),
         div()
             .id("resize-corner-bottom-right")
             .absolute()
@@ -63,10 +72,12 @@ pub fn render_window_resize_borders(
             .w(CORNER_SIZE)
             .h(CORNER_SIZE)
             .cursor_nwse_resize()
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, window, _| {
-                window.start_window_resize(ResizeEdge::BottomRight);
-            })),
-
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, window, _| {
+                    window.start_window_resize(ResizeEdge::BottomRight);
+                }),
+            ),
         // ----------------------------------------------------
         // Edges (Top, Bottom, Left, Right)
         // ----------------------------------------------------
@@ -78,9 +89,12 @@ pub fn render_window_resize_borders(
             .right(CORNER_SIZE)
             .h(BORDER_THICKNESS)
             .cursor_n_resize()
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, window, _| {
-                window.start_window_resize(ResizeEdge::Top);
-            })),
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, window, _| {
+                    window.start_window_resize(ResizeEdge::Top);
+                }),
+            ),
         div()
             .id("resize-edge-bottom")
             .absolute()
@@ -89,9 +103,12 @@ pub fn render_window_resize_borders(
             .right(CORNER_SIZE)
             .h(BORDER_THICKNESS)
             .cursor_s_resize()
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, window, _| {
-                window.start_window_resize(ResizeEdge::Bottom);
-            })),
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, window, _| {
+                    window.start_window_resize(ResizeEdge::Bottom);
+                }),
+            ),
         div()
             .id("resize-edge-left")
             .absolute()
@@ -100,9 +117,12 @@ pub fn render_window_resize_borders(
             .bottom(CORNER_SIZE)
             .w(BORDER_THICKNESS)
             .cursor_w_resize()
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, window, _| {
-                window.start_window_resize(ResizeEdge::Left);
-            })),
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, window, _| {
+                    window.start_window_resize(ResizeEdge::Left);
+                }),
+            ),
         div()
             .id("resize-edge-right")
             .absolute()
@@ -111,9 +131,12 @@ pub fn render_window_resize_borders(
             .bottom(CORNER_SIZE)
             .w(BORDER_THICKNESS)
             .cursor_e_resize()
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, window, _| {
-                window.start_window_resize(ResizeEdge::Right);
-            })),
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, window, _| {
+                    window.start_window_resize(ResizeEdge::Right);
+                }),
+            ),
     ]
 }
 

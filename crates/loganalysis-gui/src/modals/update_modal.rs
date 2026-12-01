@@ -62,7 +62,8 @@ pub fn render_update_modal(
     let latest_version_text = release_info
         .map(|info| format_display_tag(&info.tag_name))
         .unwrap_or_else(|| "—".to_string());
-    let published_date = release_info.and_then(|info| format_published_date(info.published_at.as_deref()));
+    let published_date =
+        release_info.and_then(|info| format_published_date(info.published_at.as_deref()));
     let is_skipped = release_info
         .is_some_and(|info| workspace.update_settings.is_version_skipped(&info.tag_name));
     let can_skip = matches!(&workspace.update_check_state, UpdateCheckState::UpdateAvailable(info) if !workspace.update_settings.is_version_skipped(&info.tag_name));
@@ -82,14 +83,10 @@ pub fn render_update_modal(
     };
 
     let notes_section = match &workspace.update_check_state {
-        UpdateCheckState::UpdateAvailable(info) => Some(
-            info.body
-                .clone()
-                .unwrap_or_else(|| {
-                    "Release notes unavailable (rate-limit fallback or empty release description)."
-                        .to_string()
-                }),
-        ),
+        UpdateCheckState::UpdateAvailable(info) => Some(info.body.clone().unwrap_or_else(|| {
+            "Release notes unavailable (rate-limit fallback or empty release description)."
+                .to_string()
+        })),
         UpdateCheckState::UpToDate {
             release: Some(info),
             ..

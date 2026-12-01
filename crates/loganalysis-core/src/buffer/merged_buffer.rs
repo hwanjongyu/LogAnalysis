@@ -164,11 +164,9 @@ impl MergedLogBuffer {
         let mut base_offsets = vec![0i64; sources.len()];
         if ensemble_rollover {
             for (s_id, info) in source_infos.iter().enumerate() {
-                if let (Some(first), Some(last)) =
-                    (info.first_month_day_ts, info.last_month_day_ts)
+                if let (Some(first), Some(last)) = (info.first_month_day_ts, info.last_month_day_ts)
                 {
-                    if first <= EARLY_YEAR_THRESHOLD_MICROS
-                        && last < YEAR_ROLLOVER_THRESHOLD_MICROS
+                    if first <= EARLY_YEAR_THRESHOLD_MICROS && last < YEAR_ROLLOVER_THRESHOLD_MICROS
                     {
                         base_offsets[s_id] = ONE_YEAR_MICROS;
                     }
@@ -206,8 +204,7 @@ impl MergedLogBuffer {
                         if let Some(prev) = prev_month_day_raw_ts {
                             // Intra-file year rollover: e.g. 12-31 23:59:59 -> 01-01 00:00:00
                             if raw_micros < prev.saturating_sub(YEAR_ROLLOVER_THRESHOLD_MICROS) {
-                                file_year_offset =
-                                    file_year_offset.saturating_add(ONE_YEAR_MICROS);
+                                file_year_offset = file_year_offset.saturating_add(ONE_YEAR_MICROS);
                             }
                         }
                         prev_month_day_raw_ts = Some(raw_micros);
@@ -302,6 +299,12 @@ impl MergedLogBuffer {
     #[inline]
     pub fn source_count(&self) -> usize {
         self.sources.len()
+    }
+
+    /// Returns `true` if any underlying mmap-backed source file has shrunk on disk below
+    /// its mapped length. Must not be called inside per-line render loops.
+    pub fn is_truncated_on_disk(&self) -> bool {
+        self.sources.iter().any(|s| s.is_truncated_on_disk())
     }
 }
 
@@ -732,7 +735,9 @@ mod tests {
         std::io::Write::write_all(&mut tmp, b"hello\n").unwrap();
         let buf = Arc::new(FileLogBuffer::open(tmp.path()).unwrap());
 
-        let err = MergedLogBuffer::from_sources(vec![buf], vec![]).err().unwrap();
+        let err = MergedLogBuffer::from_sources(vec![buf], vec![])
+            .err()
+            .unwrap();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     }
 
@@ -798,18 +803,16 @@ mod tests {
         let src = Arc::new(FileLogBuffer::open(tmp.path()).unwrap());
         let merged = MergedLogBuffer::from_sources(vec![src], vec!["osc.log".into()]).unwrap();
         assert_eq!(merged.line_count(), pairs * 2);
-        let last_ts = merged.get_line_timestamp_micros(merged.line_count() - 1).unwrap();
+        let last_ts = merged
+            .get_line_timestamp_micros(merged.line_count() - 1)
+            .unwrap();
         assert_eq!(last_ts, i64::MAX);
     }
 
     #[test]
     fn test_merged_log_buffer_open_multiple_survives_truncation() {
-        let mut file_a = write_named_temp(
-            b"01-01 10:00:00.100 A1\n01-01 10:00:02.000 A2\n",
-        );
-        let mut file_b = write_named_temp(
-            b"01-01 10:00:00.050 B1\n01-01 10:00:01.500 B2\n",
-        );
+        let mut file_a = write_named_temp(b"01-01 10:00:00.100 A1\n01-01 10:00:02.000 A2\n");
+        let mut file_b = write_named_temp(b"01-01 10:00:00.050 B1\n01-01 10:00:01.500 B2\n");
 
         let merged = MergedLogBuffer::open_multiple(&[
             file_a.path().to_path_buf(),
@@ -839,5 +842,32 @@ mod tests {
         let ts2 = merged.get_timestamp_micros(2).expect("ts2");
         let ts3 = merged.get_timestamp_micros(3).expect("ts3");
         assert!(ts0 < ts1 && ts1 < ts2 && ts2 < ts3);
+    }
+
+    #[test]
+    fn test_merged_buffer_is_truncated_on_disk() {
+        let mut file_a =
+            write_named_temp(b"01-01 10:00:00.100 A1 padding\n01-01 10:00:02.000 A2 padding\n");
+        let mut file_b =
+            write_named_temp(b"01-01 10:00:00.050 B1 padding\n01-01 10:00:01.500 B2 padding\n");
+
+        let buf_a = Arc::new(FileLogBuffer::open_mmap(file_a.path()).expect("open_mmap a"));
+        let buf_b = Arc::new(FileLogBuffer::open_mmap(file_b.path()).expect("open_mmap b"));
+        let merged =
+            MergedLogBuffer::from_sources(vec![buf_a, buf_b], vec!["a.log".into(), "b.log".into()])
+                .expect("from_sources");
+
+        assert!(!merged.is_truncated_on_disk());
+
+        // Appending to an underlying file must not trigger a false positive.
+        use std::io::Write;
+        writeln!(file_a.as_file_mut(), "01-01 10:00:03.000 A3 appended").expect("append file_a");
+        file_a.as_file_mut().sync_all().expect("sync appended");
+        assert!(!merged.is_truncated_on_disk());
+
+        // Truncating 1 of 2 mmap-backed files must be detected immediately.
+        file_b.as_file_mut().set_len(10).expect("truncate file_b");
+        file_b.as_file_mut().sync_all().expect("sync truncated");
+        assert!(merged.is_truncated_on_disk());
     }
 }

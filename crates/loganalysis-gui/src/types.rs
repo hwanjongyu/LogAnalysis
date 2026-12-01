@@ -56,6 +56,7 @@ pub enum InputFocusTarget {
     ModalFgHex,
     CommandPalette,
     BookmarkNote,
+    TabRename,
 }
 
 /// Transient state for the Filter Add/Edit Modal Dialog.

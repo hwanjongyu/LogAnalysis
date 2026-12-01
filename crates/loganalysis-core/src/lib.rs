@@ -17,7 +17,9 @@ pub use buffer::{
         BriefColumnParser, LogFormatParser, ParsedColumnLine, ThreadtimeColumnParser,
         BRIEF_COLUMN_PARSER, DEFAULT_COLUMN_PARSERS, THREADTIME_COLUMN_PARSER,
     },
-    correlation::find_nearest_timestamp_row, file_buffer::FileLogBuffer,
+    correlation::find_nearest_timestamp_row,
+    file_buffer::FileLogBuffer,
+    measure_display_width,
     merged_buffer::{MergedLineRef, MergedLogBuffer},
     stream_buffer::{SharedStreamBuffer, StreamBufferInner, StreamLogBuffer, STREAM_PAGE_SIZE},
     timestamp::{
@@ -25,7 +27,7 @@ pub use buffer::{
         extract_timestamp_with_kind, format_delta_micros, format_epoch_utc, LatencyLevel,
         LogTimestamp, ParsedTimestamp, TimestampKind,
     },
-    measure_display_width, ActiveLogSource, LogSource,
+    ActiveLogSource, LogSource,
 };
 pub use constants::{
     parse_color_spec, ASYNC_SEARCH_THRESHOLD, COLOR_MAP, MAX_MONITOR_LINES, MONITOR_TRIM_BATCH,
@@ -33,7 +35,6 @@ pub use constants::{
 };
 pub use error::{AdbError, FilterError, SearchError};
 pub use export::{escape_html, generate_html_report, Bookmark, BookmarkManager, HtmlReportOptions};
-pub use uuid;
 pub use filter::{
     append_streaming_batch, append_streaming_batch_with_matcher, contrast_ratio,
     deduplicate_filter_tab_ids, detect_line_severity, evaluate_and_style_line,
@@ -46,3 +47,4 @@ pub use filter::{
 pub use search::{
     fuzzy_match, fuzzy_match_detailed, search_in_log, FuzzyMatchResult, SearchQuery, SearchResult,
 };
+pub use uuid;

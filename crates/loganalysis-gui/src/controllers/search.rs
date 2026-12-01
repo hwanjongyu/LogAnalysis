@@ -1,6 +1,6 @@
+use loganalysis_core::CompiledMatcher;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use loganalysis_core::CompiledMatcher;
 
 /// Controller managing search bar state, regex flags, and matcher compilation.
 pub struct SearchController {
@@ -63,13 +63,10 @@ impl SearchController {
             return;
         }
 
-        self.cached_matcher = CompiledMatcher::new(
-            &self.query,
-            self.is_case_sensitive,
-            self.is_regex,
-        )
-        .ok()
-        .map(Arc::new);
+        self.cached_matcher =
+            CompiledMatcher::new(&self.query, self.is_case_sensitive, self.is_regex)
+                .ok()
+                .map(Arc::new);
     }
 
     /// Recompiles the search matcher only when the find bar is visible and the query is non-empty.
@@ -78,13 +75,10 @@ impl SearchController {
             self.cached_matcher = None;
             return;
         }
-        self.cached_matcher = CompiledMatcher::new(
-            &self.query,
-            self.is_case_sensitive,
-            self.is_regex,
-        )
-        .ok()
-        .map(Arc::new);
+        self.cached_matcher =
+            CompiledMatcher::new(&self.query, self.is_case_sensitive, self.is_regex)
+                .ok()
+                .map(Arc::new);
     }
 
     /// Increments cancellation generation token to abort background searches.

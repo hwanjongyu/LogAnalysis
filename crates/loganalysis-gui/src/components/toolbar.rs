@@ -833,13 +833,11 @@ pub fn render_overflow_menu(
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_primary)
-                            .child(
-                                if workspace.full_line_display {
-                                    "H-Scroll: On"
-                                } else {
-                                    "H-Scroll: Off"
-                                },
-                            ),
+                            .child(if workspace.full_line_display {
+                                "H-Scroll: On"
+                            } else {
+                                "H-Scroll: Off"
+                            }),
                     )
                     .child(render_kbd_badge("Alt+Z", theme)),
             )
@@ -893,13 +891,11 @@ pub fn render_overflow_menu(
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_primary)
-                            .child(
-                                if workspace.is_dark_theme {
-                                    "Theme: Light"
-                                } else {
-                                    "Theme: Dark"
-                                },
-                            ),
+                            .child(if workspace.is_dark_theme {
+                                "Theme: Light"
+                            } else {
+                                "Theme: Dark"
+                            }),
                     )
                     .child(render_kbd_badge("Ctrl+U", theme)),
             ),
@@ -969,29 +965,27 @@ fn render_device_dropdown(
         )
         // Device Items List
         .children(if workspace.adb.device_details.is_empty() {
-            vec![
-                div()
-                    .px(px(8.0))
-                    .py(px(12.0))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .child(if workspace.adb.is_scanning {
-                        "Scanning for devices..."
-                    } else {
-                        "No Android devices detected"
-                    })
-                    .child(
-                        div()
-                            .text_size(px(9.5))
-                            .text_color(theme.text_muted)
-                            .child("Check USB cable & Developer Options"),
-                    )
-                    .into_any_element(),
-            ]
+            vec![div()
+                .px(px(8.0))
+                .py(px(12.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1()
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .child(if workspace.adb.is_scanning {
+                    "Scanning for devices..."
+                } else {
+                    "No Android devices detected"
+                })
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .text_color(theme.text_muted)
+                        .child("Check USB cable & Developer Options"),
+                )
+                .into_any_element()]
         } else {
             workspace
                 .adb
@@ -1034,17 +1028,11 @@ fn render_device_dropdown(
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(
-                                    div()
-                                        .w(px(6.5))
-                                        .h(px(6.5))
-                                        .rounded_full()
-                                        .bg(if is_ready {
-                                            theme.success_green
-                                        } else {
-                                            theme.warning_amber
-                                        }),
-                                )
+                                .child(div().w(px(6.5)).h(px(6.5)).rounded_full().bg(if is_ready {
+                                    theme.success_green
+                                } else {
+                                    theme.warning_amber
+                                }))
                                 .child(
                                     div()
                                         .flex()

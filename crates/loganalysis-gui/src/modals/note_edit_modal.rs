@@ -20,8 +20,10 @@ pub fn render_note_edit_modal(
     let line_text = workspace
         .log_source
         .as_ref()
+        .filter(|s| !s.is_truncated_on_disk())
         .and_then(|s| s.get_line(source_idx))
         .map(|s| s.to_string())
+        .or_else(|| workspace.bookmarks.get(source_idx).map(|b| b.text.clone()))
         .unwrap_or_else(|| format!("Line {line_number}"));
 
     let existing_note = workspace

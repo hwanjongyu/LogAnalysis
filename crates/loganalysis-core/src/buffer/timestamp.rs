@@ -1,12 +1,9 @@
 //! High-performance zero-allocation timestamp extraction and delta time calculation.
 
-pub const DAYS_BEFORE_MONTH: [u32; 13] = [
-    0, 0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335,
-];
+pub const DAYS_BEFORE_MONTH: [u32; 13] = [0, 0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335];
 
-pub const NON_LEAP_DAYS_BEFORE_MONTH: [u32; 13] = [
-    0, 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334,
-];
+pub const NON_LEAP_DAYS_BEFORE_MONTH: [u32; 13] =
+    [0, 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
 
 pub const ONE_YEAR_MICROS: i64 = 366 * 86_400 * 1_000_000;
 pub const YEAR_ROLLOVER_THRESHOLD_MICROS: i64 = 300 * 86_400 * 1_000_000;
@@ -67,9 +64,7 @@ fn leap_years_before(year: i64) -> i64 {
 pub fn days_since_epoch(year: i32, month: u32, day: u32) -> i64 {
     let y = year as i64;
     let leap_days = leap_years_before(y) - leap_years_before(1970);
-    (y - 1970) * 365
-        + leap_days
-        + day_of_year_with_leap(month, day, is_leap_year(year)) as i64
+    (y - 1970) * 365 + leap_days + day_of_year_with_leap(month, day, is_leap_year(year)) as i64
 }
 
 /// Represents a microsecond-precision normalized timestamp.
@@ -226,7 +221,13 @@ pub fn extract_timestamp_with_kind(line: &[u8]) -> Option<ParsedTimestamp> {
         }
 
         let days = day_of_year(month, day);
-        let total_micros = calc_micros(days as i64, hour as i64, min as i64, sec as i64, millis as i64 * 1000);
+        let total_micros = calc_micros(
+            days as i64,
+            hour as i64,
+            min as i64,
+            sec as i64,
+            millis as i64 * 1000,
+        );
         return Some(ParsedTimestamp {
             timestamp: LogTimestamp { total_micros },
             kind: TimestampKind::MonthDayTime,
@@ -292,7 +293,8 @@ pub fn extract_timestamp_with_kind(line: &[u8]) -> Option<ParsedTimestamp> {
             return None;
         }
 
-        let total_micros = calc_micros(0, hour as i64, min as i64, sec as i64, millis as i64 * 1000);
+        let total_micros =
+            calc_micros(0, hour as i64, min as i64, sec as i64, millis as i64 * 1000);
         return Some(ParsedTimestamp {
             timestamp: LogTimestamp { total_micros },
             kind: TimestampKind::TimeOnly,
@@ -408,7 +410,8 @@ mod tests {
 
     #[test]
     fn test_extract_android_logcat_timestamp() {
-        let line = b"11-06 18:32:29.123 1234 5678 I ActivityManager: Displayed com.app/.MainActivity";
+        let line =
+            b"11-06 18:32:29.123 1234 5678 I ActivityManager: Displayed com.app/.MainActivity";
         let ts = extract_timestamp(line).expect("Should parse Android logcat timestamp");
         assert!(ts.total_micros > 0);
 
@@ -464,8 +467,12 @@ mod tests {
 
     #[test]
     fn test_negative_clock_skew() {
-        let t1 = LogTimestamp { total_micros: 2_000_000 };
-        let t2 = LogTimestamp { total_micros: 1_000_000 };
+        let t1 = LogTimestamp {
+            total_micros: 2_000_000,
+        };
+        let t2 = LogTimestamp {
+            total_micros: 1_000_000,
+        };
         let delta = compute_delta_micros(t1, t2);
         assert_eq!(delta, -1_000_000);
         assert_eq!(format_delta_micros(delta), "-1.00s");
@@ -517,8 +524,12 @@ mod tests {
         assert!(formatted.starts_with('-'));
 
         // compute_delta_micros must not overflow
-        let t_min = LogTimestamp { total_micros: i64::MIN };
-        let t_max = LogTimestamp { total_micros: i64::MAX };
+        let t_min = LogTimestamp {
+            total_micros: i64::MIN,
+        };
+        let t_max = LogTimestamp {
+            total_micros: i64::MAX,
+        };
         let delta = compute_delta_micros(t_min, t_max);
         assert_eq!(delta, i64::MAX);
     }
@@ -566,7 +577,10 @@ mod tests {
         // Non-leap year: Feb 28 23:59:59 -> Mar 1 00:00:00 is exactly 1 second (1_000_000 µs)
         let non_leap_feb28 = extract_timestamp(b"2025-02-28 23:59:59.000 End of Feb").unwrap();
         let non_leap_mar01 = extract_timestamp(b"2025-03-01 00:00:00.000 Start of Mar").unwrap();
-        assert_eq!(compute_delta_micros(non_leap_feb28, non_leap_mar01), 1_000_000);
+        assert_eq!(
+            compute_delta_micros(non_leap_feb28, non_leap_mar01),
+            1_000_000
+        );
 
         // Leap year: Feb 29 23:59:59 -> Mar 1 00:00:00 is exactly 1 second (1_000_000 µs)
         let leap_feb29 = extract_timestamp(b"2024-02-29 23:59:59.000 End of Feb 29").unwrap();
@@ -575,8 +589,12 @@ mod tests {
 
         // Leap year: Feb 28 23:59:59 -> Feb 29 00:00:00 is also 1 second
         let leap_feb28 = extract_timestamp(b"2024-02-28 23:59:59.000 End of Feb 28").unwrap();
-        let leap_feb29_start = extract_timestamp(b"2024-02-29 00:00:00.000 Start of Feb 29").unwrap();
-        assert_eq!(compute_delta_micros(leap_feb28, leap_feb29_start), 1_000_000);
+        let leap_feb29_start =
+            extract_timestamp(b"2024-02-29 00:00:00.000 Start of Feb 29").unwrap();
+        assert_eq!(
+            compute_delta_micros(leap_feb28, leap_feb29_start),
+            1_000_000
+        );
     }
 
     #[test]
@@ -603,7 +621,8 @@ mod tests {
     fn test_format_epoch_utc_known_date() {
         assert_eq!(format_epoch_utc(1_793_721_600), "2026-11-03 16:00:00 UTC");
 
-        let y2k_leap_day = (days_since_epoch(2000, 2, 29) as u64) * 86_400 + 23 * 3600 + 59 * 60 + 59;
+        let y2k_leap_day =
+            (days_since_epoch(2000, 2, 29) as u64) * 86_400 + 23 * 3600 + 59 * 60 + 59;
         assert_eq!(format_epoch_utc(y2k_leap_day), "2000-02-29 23:59:59 UTC");
 
         let leap_2024 = (days_since_epoch(2024, 2, 29) as u64) * 86_400 + 12 * 3600 + 34 * 60 + 56;
@@ -643,15 +662,31 @@ mod tests {
 
     #[test]
     fn test_normalize_month_day_rollover_early_year_threshold_and_late_anchors() {
-        let anchor_nov01 = extract_timestamp(b"11-01 00:00:00.000 start").unwrap().total_micros;
-        let anchor_oct28 = extract_timestamp(b"10-28 00:00:00.000 start").unwrap().total_micros;
-        let anchor_oct20 = extract_timestamp(b"10-20 00:00:00.000 early_anchor").unwrap().total_micros;
+        let anchor_nov01 = extract_timestamp(b"11-01 00:00:00.000 start")
+            .unwrap()
+            .total_micros;
+        let anchor_oct28 = extract_timestamp(b"10-28 00:00:00.000 start")
+            .unwrap()
+            .total_micros;
+        let anchor_oct20 = extract_timestamp(b"10-20 00:00:00.000 early_anchor")
+            .unwrap()
+            .total_micros;
 
-        let ts_jan01 = extract_timestamp(b"01-01 00:00:01.000 jan1").unwrap().total_micros;
-        let ts_jan06 = extract_timestamp(b"01-06 00:00:00.000 jan6").unwrap().total_micros;
-        let ts_jan15 = extract_timestamp(b"01-15 12:00:00.000 jan15").unwrap().total_micros;
-        let ts_feb15 = extract_timestamp(b"02-15 12:00:00.000 feb15").unwrap().total_micros;
-        let ts_mar10 = extract_timestamp(b"03-10 12:00:00.000 mar10").unwrap().total_micros;
+        let ts_jan01 = extract_timestamp(b"01-01 00:00:01.000 jan1")
+            .unwrap()
+            .total_micros;
+        let ts_jan06 = extract_timestamp(b"01-06 00:00:00.000 jan6")
+            .unwrap()
+            .total_micros;
+        let ts_jan15 = extract_timestamp(b"01-15 12:00:00.000 jan15")
+            .unwrap()
+            .total_micros;
+        let ts_feb15 = extract_timestamp(b"02-15 12:00:00.000 feb15")
+            .unwrap()
+            .total_micros;
+        let ts_mar10 = extract_timestamp(b"03-10 12:00:00.000 mar10")
+            .unwrap()
+            .total_micros;
 
         assert!(anchor_nov01 >= YEAR_ROLLOVER_THRESHOLD_MICROS);
         assert!(anchor_oct28 >= YEAR_ROLLOVER_THRESHOLD_MICROS);
@@ -659,18 +694,39 @@ mod tests {
 
         // Both 11-01 and 10-28 anchors must roll 01-01, 01-06, 01-15, and 02-15 (<= 60d)
         for anchor in [anchor_nov01, anchor_oct28] {
-            assert_eq!(normalize_month_day_rollover(ts_jan01, anchor), ts_jan01 + ONE_YEAR_MICROS);
-            assert_eq!(normalize_month_day_rollover(ts_jan06, anchor), ts_jan06 + ONE_YEAR_MICROS);
-            assert_eq!(normalize_month_day_rollover(ts_jan15, anchor), ts_jan15 + ONE_YEAR_MICROS);
-            assert_eq!(normalize_month_day_rollover(ts_feb15, anchor), ts_feb15 + ONE_YEAR_MICROS);
+            assert_eq!(
+                normalize_month_day_rollover(ts_jan01, anchor),
+                ts_jan01 + ONE_YEAR_MICROS
+            );
+            assert_eq!(
+                normalize_month_day_rollover(ts_jan06, anchor),
+                ts_jan06 + ONE_YEAR_MICROS
+            );
+            assert_eq!(
+                normalize_month_day_rollover(ts_jan15, anchor),
+                ts_jan15 + ONE_YEAR_MICROS
+            );
+            assert_eq!(
+                normalize_month_day_rollover(ts_feb15, anchor),
+                ts_feb15 + ONE_YEAR_MICROS
+            );
             // 03-10 (> 60d) must NOT roll over
             assert_eq!(normalize_month_day_rollover(ts_mar10, anchor), ts_mar10);
         }
 
         // Anchor < 300d must never roll over
-        assert_eq!(normalize_month_day_rollover(ts_jan01, anchor_oct20), ts_jan01);
-        assert_eq!(normalize_month_day_rollover(ts_jan06, anchor_oct20), ts_jan06);
-        assert_eq!(normalize_month_day_rollover(ts_jan15, anchor_oct20), ts_jan15);
+        assert_eq!(
+            normalize_month_day_rollover(ts_jan01, anchor_oct20),
+            ts_jan01
+        );
+        assert_eq!(
+            normalize_month_day_rollover(ts_jan06, anchor_oct20),
+            ts_jan06
+        );
+        assert_eq!(
+            normalize_month_day_rollover(ts_jan15, anchor_oct20),
+            ts_jan15
+        );
     }
 
     #[test]
@@ -689,6 +745,9 @@ mod tests {
         let feb29_2400 = (days_since_epoch(2400, 2, 29) as u64) * 86_400;
         assert_eq!(format_epoch_utc(feb29_2400), "2400-02-29 00:00:00 UTC");
 
-        assert_eq!(format_epoch_utc(u64::MAX), "584554051223-11-09 07:00:15 UTC");
+        assert_eq!(
+            format_epoch_utc(u64::MAX),
+            "584554051223-11-09 07:00:15 UTC"
+        );
     }
 }

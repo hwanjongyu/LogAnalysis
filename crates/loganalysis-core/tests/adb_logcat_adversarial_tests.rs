@@ -344,7 +344,10 @@ fn test_adversarial_receiver_drop_unblocks_worker() {
     let join_res = worker.join();
     let elapsed = start.elapsed();
 
-    assert!(join_res.is_ok(), "Worker must exit cleanly on rx disconnect");
+    assert!(
+        join_res.is_ok(),
+        "Worker must exit cleanly on rx disconnect"
+    );
     assert!(
         elapsed < max_latency(50),
         "Worker took too long to detect disconnect: {:?}",

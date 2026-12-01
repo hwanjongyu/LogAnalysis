@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Right Filter Dock Layout (`758af02`)**: Added `FilterPanelPosition::Right` (`Bottom -> Left -> Right -> Bottom` cycle), signed right-dock resize delta handling, and CSD right padding.
+- **Smart ADB Auto-Scroll & Jump-to-Live (`8ab4ec7`)**: Added live viewport auto-pinning when scrolling away from bottom (`AUTO_SCROLL_BOTTOM_THRESHOLD_ROWS = 1.5` snap-back), ring-buffer trim scroll adjustment, `#floating-jump-to-live` pill with unseen line badge, `#btn-adb-auto-scroll` toggle, and `JumpToLatest` (`Ctrl+End` / `Cmd+Down`, `Ctrl+Shift+A` / `Cmd+Shift+A`).
+- **Floating Filter Tab Rename Modal (`#5`)**: Replaced the `_renamed` stub with `modals/tab_rename_modal.rs` (`Ctrl+R` / `Cmd+R`, Command Palette, double-click tab header, `#btn-rename-tab`), enforcing 64-char validation, IME safety (`[INV-08-A/B]`), `EscapeAction::CloseTabRenameModal`, `ModalKeyLayer::TabRenameModal`, and modal mutual exclusivity.
+- **Release Preflight & CI Formatting Gates (`#1`)**: Added `cargo fmt --all -- --check` gate in `.github/workflows/ci.yml` and a `preflight` job in `.github/workflows/release.yml` verifying strict semver tag/workspace `cargo metadata` version parity and running Linux `fmt`/`clippy`/`cargo test --workspace` before multi-platform release builds.
+
+### Changed
+- **Streaming Analytics CoW Snapshot & Lazy Timeline (`#3`, `#7`)**: Skipped `EpsTimelineData::compute` inside `reapply_filters` when the timeline ribbon is hidden, added `filter_result_revision` / `last_analytics_snapshot` deduplication, and introduced `PagedAnalyticsRows` (`1024`-entry CoW pages) plus `SnapshotPayload::SharedResult` to eliminate multi-MB UI-thread clones in `prepare_stream_analytics_job`.
+- **Per-Path Filter Save Coordinator (`#9`)**: Replaced process-global `FILTER_PROFILE_SAVE_LOCK` / `FILTER_PROFILE_SAVE_GEN` with `FilterProfileSaveRegistry` keyed by lexically normalized paths (`normalize_save_key`, `[INV-02-B]`), preventing saves to independent destinations from cancelling each other while preserving same-path atomic ordering (`[INV-10]`).
+
+### Fixed
+- **Security, Focus, Regex & IME Hardening (`d2e4afb`, `6587383`)**: Hardened updater URL allowlist and `update_settings.json` persistence race guards; isolated `InputFocusTarget::FilterRuleSearch`; fixed Recent Workspaces boundary scroll chaining and Shift+scroll jumps; enabled 64 MiB heap-backed default in `FileLogBuffer::open` / `MergedLogBuffer::open_multiple`; fixed XWayland/forced-X11 native dialog parent handles and AppImage `AppRun` `${VAR:+:${VAR}}` empty-env handling; added `fancy_regex` nested-repetition/branching limits + case-insensitive ASCII `RequiredLiteral`; fixed IME `Backspace`/`Delete` preedit, `pivot`, and `last_layout`; added `FilterEditModal` inline `#modal-pattern-error` and Command Palette / Bookmark Drawer `ScrollHandle` auto-scroll.
+- **Disk Truncation Guards & Memory Telemetry Accuracy (`#2`)**: Exposed `is_truncated_on_disk` on `MergedLogBuffer` and `ActiveLogSource`, guarded non-hot-path GUI readers (`reapply_filters`, `search`, `update_analytics_data_async`, `prepare_stream_analytics_job`, `toggle_eps_timeline`, `refresh_facet_tags_async`, `reapply_secondary_filters`, `sync_scroll_to_*`, `refresh_status_line`, `toggle_bookmark_on_selected`, `open_note_modal_for_source_idx`, `render_note_edit_modal`) against shrunk mmap files, and updated `format_source_memory_display` to report `"Heap"` vs `"MMap"` accurately via `is_heap_backed()`.
+- **Manual Update Check Coalescing (`#4`)**: Added `should_start_manual_update_check` so repeated triggers while `UpdateCheckState::Checking` coalesce onto the active request instead of spawning duplicate HTTP checks.
+- **Pause-Resume Unseen Line Count (`#8`)**: Tracked `pending_resume_unseen_gen` on `AdbController` and computed the exact pre-reconcile filtered `newly_visible` delta on ADB stream resume (`compute_resume_unseen_delta`) without double-counting concurrent live batches.
+
+---
+
 ## [0.2.6] - 2026-11-23
 
 ### Added

@@ -719,7 +719,14 @@ fn test_phase3_workstation_facets_and_telemetry() {
     );
     assert_eq!(
         format_source_memory_display(Some(&file_source)),
-        (format_byte_size(file_byte_size), "MMap")
+        (format_byte_size(file_byte_size), "Heap")
+    );
+    let mmap_buf = FileLogBuffer::open_mmap(tmp.path()).unwrap();
+    let mmap_byte_size = mmap_buf.byte_size();
+    let mmap_source = ActiveLogSource::File(mmap_buf);
+    assert_eq!(
+        format_source_memory_display(Some(&mmap_source)),
+        (format_byte_size(mmap_byte_size), "MMap")
     );
 
     let mut stream_buf = StreamLogBuffer::new(100, 10);
@@ -832,12 +839,18 @@ fn test_filter_panel_position_right_cycle_and_resize_delta() {
     let expand =
         compute_filter_dock_resize_delta(FilterPanelPosition::Right, 1000.0, 910.0, 200.0, 200.0);
     assert_eq!(expand, 90.0);
-    assert_eq!(clamp_filter_dock_width(DEFAULT_FILTER_DOCK_WIDTH, expand), 400.0);
+    assert_eq!(
+        clamp_filter_dock_width(DEFAULT_FILTER_DOCK_WIDTH, expand),
+        400.0
+    );
 
     let shrink =
         compute_filter_dock_resize_delta(FilterPanelPosition::Right, 1000.0, 1050.0, 200.0, 200.0);
     assert_eq!(shrink, -50.0);
-    assert_eq!(clamp_filter_dock_width(DEFAULT_FILTER_DOCK_WIDTH, shrink), 260.0);
+    assert_eq!(
+        clamp_filter_dock_width(DEFAULT_FILTER_DOCK_WIDTH, shrink),
+        260.0
+    );
 }
 
 #[test]
@@ -851,6 +864,7 @@ fn test_overflow_menu_state_and_escape_priority() {
     let mut device_open = false;
     let filter_modal_open = false;
     let note_modal_open = false;
+    let tab_rename_modal_open = false;
     let update_modal_open = false;
     let drawer_open = false;
     let palette_open = false;
@@ -864,6 +878,7 @@ fn test_overflow_menu_state_and_escape_priority() {
             device_open,
             filter_modal_open,
             note_modal_open,
+            tab_rename_modal_open,
             update_modal_open,
             drawer_open,
             palette_open,
@@ -907,6 +922,7 @@ fn test_overflow_menu_state_and_escape_priority() {
             true,
             true,
             true,
+            true,
             selection.selected_row.is_some()
         ),
         EscapeAction::CloseOverflowMenu
@@ -916,6 +932,7 @@ fn test_overflow_menu_state_and_escape_priority() {
     assert_eq!(
         determine_escape_action(
             false,
+            true,
             true,
             true,
             true,
@@ -938,6 +955,7 @@ fn test_overflow_menu_state_and_escape_priority() {
             false,
             false,
             false,
+            false,
             true,
             selection.selected_row.is_some()
         ),
@@ -952,6 +970,7 @@ fn test_overflow_menu_state_and_escape_priority() {
             false,
             false,
             false,
+            false,
             true,
             selection.selected_row.is_some()
         ),
@@ -959,6 +978,22 @@ fn test_overflow_menu_state_and_escape_priority() {
     );
     assert_eq!(
         determine_escape_action(
+            false,
+            false,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            true,
+            selection.selected_row.is_some()
+        ),
+        EscapeAction::CloseTabRenameModal
+    );
+    assert_eq!(
+        determine_escape_action(
+            false,
             false,
             false,
             false,
@@ -978,6 +1013,7 @@ fn test_overflow_menu_state_and_escape_priority() {
             false,
             false,
             false,
+            false,
             true,
             false,
             true,
@@ -987,6 +1023,7 @@ fn test_overflow_menu_state_and_escape_priority() {
     );
     assert_eq!(
         determine_escape_action(
+            false,
             false,
             false,
             false,
@@ -1011,6 +1048,7 @@ fn test_overflow_menu_state_and_escape_priority() {
             false,
             false,
             false,
+            false,
             line_detail_open,
             selection.selected_row.is_some()
         ),
@@ -1021,6 +1059,7 @@ fn test_overflow_menu_state_and_escape_priority() {
     // Priority 4: Selection clearing when no popovers, modals, or Line Detail are open
     assert_eq!(
         determine_escape_action(
+            false,
             false,
             false,
             false,
@@ -1042,6 +1081,7 @@ fn test_overflow_menu_state_and_escape_priority() {
     // Once cleared, action becomes None
     assert_eq!(
         determine_escape_action(
+            false,
             false,
             false,
             false,
@@ -1419,7 +1459,9 @@ fn test_milestone4_collapsible_timeline_and_zen_focus_mode() {
 
     // 7. Verification of Escape key dismissal fallback (None permits Zen mode exit in workspace::handle_escape)
     assert_eq!(
-        determine_escape_action(false, false, false, false, false, false, false, false, false),
+        determine_escape_action(
+            false, false, false, false, false, false, false, false, false, false
+        ),
         EscapeAction::None
     );
 }
@@ -1611,6 +1653,7 @@ fn test_escape_priority_with_controllers() {
     let mut bookmarks = BookmarkController::new();
     bookmarks.toggle_drawer();
     bookmarks.open_note_modal(42);
+    let mut is_tab_rename_modal_open = true;
     let mut is_update_modal_open = true;
     let mut is_command_palette_open = true;
     let mut is_line_detail_open = true;
@@ -1621,6 +1664,7 @@ fn test_escape_priority_with_controllers() {
                 adb_ctrl: &AdbController,
                 filter_modal: &FilterEditState,
                 bm_ctrl: &BookmarkController,
+                tab_rename_modal: bool,
                 update_modal: bool,
                 palette: bool,
                 line_detail: bool,
@@ -1632,6 +1676,7 @@ fn test_escape_priority_with_controllers() {
             adb_state.is_device_selector_open,
             filter_modal.is_open,
             bm_state.is_note_modal_open,
+            tab_rename_modal,
             update_modal,
             bm_state.is_bookmark_drawer_open,
             palette,
@@ -1640,13 +1685,14 @@ fn test_escape_priority_with_controllers() {
         )
     };
 
-    // Walk strictly down the 10-level Escape priority chain driven by controller snapshots
+    // Walk strictly down the 11-level Escape priority chain driven by controller snapshots
     assert_eq!(
         eval(
             is_overflow_menu_open,
             &adb,
             &filter_edit_modal,
             &bookmarks,
+            is_tab_rename_modal_open,
             is_update_modal_open,
             is_command_palette_open,
             is_line_detail_open,
@@ -1662,6 +1708,7 @@ fn test_escape_priority_with_controllers() {
             &adb,
             &filter_edit_modal,
             &bookmarks,
+            is_tab_rename_modal_open,
             is_update_modal_open,
             is_command_palette_open,
             is_line_detail_open,
@@ -1677,6 +1724,7 @@ fn test_escape_priority_with_controllers() {
             &adb,
             &filter_edit_modal,
             &bookmarks,
+            is_tab_rename_modal_open,
             is_update_modal_open,
             is_command_palette_open,
             is_line_detail_open,
@@ -1692,6 +1740,7 @@ fn test_escape_priority_with_controllers() {
             &adb,
             &filter_edit_modal,
             &bookmarks,
+            is_tab_rename_modal_open,
             is_update_modal_open,
             is_command_palette_open,
             is_line_detail_open,
@@ -1707,6 +1756,23 @@ fn test_escape_priority_with_controllers() {
             &adb,
             &filter_edit_modal,
             &bookmarks,
+            is_tab_rename_modal_open,
+            is_update_modal_open,
+            is_command_palette_open,
+            is_line_detail_open,
+            &selection
+        ),
+        EscapeAction::CloseTabRenameModal
+    );
+    is_tab_rename_modal_open = false;
+
+    assert_eq!(
+        eval(
+            is_overflow_menu_open,
+            &adb,
+            &filter_edit_modal,
+            &bookmarks,
+            is_tab_rename_modal_open,
             is_update_modal_open,
             is_command_palette_open,
             is_line_detail_open,
@@ -1722,6 +1788,7 @@ fn test_escape_priority_with_controllers() {
             &adb,
             &filter_edit_modal,
             &bookmarks,
+            is_tab_rename_modal_open,
             is_update_modal_open,
             is_command_palette_open,
             is_line_detail_open,
@@ -1737,6 +1804,7 @@ fn test_escape_priority_with_controllers() {
             &adb,
             &filter_edit_modal,
             &bookmarks,
+            is_tab_rename_modal_open,
             is_update_modal_open,
             is_command_palette_open,
             is_line_detail_open,
@@ -1752,6 +1820,7 @@ fn test_escape_priority_with_controllers() {
             &adb,
             &filter_edit_modal,
             &bookmarks,
+            is_tab_rename_modal_open,
             is_update_modal_open,
             is_command_palette_open,
             is_line_detail_open,
@@ -1767,6 +1836,7 @@ fn test_escape_priority_with_controllers() {
             &adb,
             &filter_edit_modal,
             &bookmarks,
+            is_tab_rename_modal_open,
             is_update_modal_open,
             is_command_palette_open,
             is_line_detail_open,
@@ -1782,6 +1852,7 @@ fn test_escape_priority_with_controllers() {
             &adb,
             &filter_edit_modal,
             &bookmarks,
+            is_tab_rename_modal_open,
             is_update_modal_open,
             is_command_palette_open,
             is_line_detail_open,
@@ -1986,7 +2057,10 @@ fn test_smart_adb_autoscroll_contracts() {
         .iter()
         .find(|c| c.id == PaletteCommandId::JumpToLatest)
         .expect("JumpToLatest palette command must exist");
-    assert_eq!(jump_cmd.title, "ADB: Jump to Latest Log (Resume Auto-Scroll)");
+    assert_eq!(
+        jump_cmd.title,
+        "ADB: Jump to Latest Log (Resume Auto-Scroll)"
+    );
     assert_eq!(jump_cmd.category, "ADB");
     assert_eq!(jump_cmd.shortcut, Some("Ctrl+End"));
     assert_eq!(
@@ -2023,7 +2097,10 @@ fn test_smart_adb_autoscroll_contracts() {
         0.0f32.to_bits()
     );
     assert_eq!(format_jump_to_live_label(0), "⬇ Jump to live");
-    assert_eq!(format_jump_to_live_label(9_999), "⬇ Jump to live (9999 new)");
+    assert_eq!(
+        format_jump_to_live_label(9_999),
+        "⬇ Jump to live (9999 new)"
+    );
     assert_eq!(
         format_jump_to_live_label(10_000),
         "⬇ Jump to live (9999+ new)"

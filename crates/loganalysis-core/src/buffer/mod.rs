@@ -17,9 +17,7 @@ pub use correlation::find_nearest_timestamp_row;
 pub use file_buffer::FileLogBuffer;
 pub type SingleLogBuffer = FileLogBuffer;
 pub use merged_buffer::{MergedLineRef, MergedLogBuffer};
-pub use stream_buffer::{
-    SharedStreamBuffer, StreamBufferInner, StreamLogBuffer, STREAM_PAGE_SIZE,
-};
+pub use stream_buffer::{SharedStreamBuffer, StreamBufferInner, StreamLogBuffer, STREAM_PAGE_SIZE};
 pub use timestamp::{
     compute_delta_micros, compute_delta_micros_typed, extract_timestamp,
     extract_timestamp_with_kind, format_delta_micros, format_epoch_utc, LatencyLevel, LogTimestamp,
@@ -74,6 +72,16 @@ impl ActiveLogSource {
         match self {
             Self::Stream(s) => s.head_trimmed_since(prev_total_trimmed),
             _ => 0,
+        }
+    }
+
+    /// Returns `true` if the active source relies on an OS memory mapping whose underlying
+    /// file has been truncated on disk below its mapped byte size.
+    pub fn is_truncated_on_disk(&self) -> bool {
+        match self {
+            Self::File(f) => f.is_truncated_on_disk(),
+            Self::Merged(m) => m.is_truncated_on_disk(),
+            Self::Stream(_) => false,
         }
     }
 }
@@ -144,7 +152,8 @@ pub trait LogSource: Send + Sync {
 
     /// Retrieve the line as a UTF-8 string with lossy replacement
     fn get_line(&self, idx: usize) -> Option<Cow<'_, str>> {
-        self.get_raw_line(idx).map(|bytes| String::from_utf8_lossy(bytes))
+        self.get_raw_line(idx)
+            .map(|bytes| String::from_utf8_lossy(bytes))
     }
 
     /// Retrieve the line as an `Arc<str>`, reusing existing Arc when available to eliminate copying
@@ -162,7 +171,9 @@ pub trait LogSource: Send + Sync {
 
     /// Retrieve the microsecond timestamp for line idx (normalized across year rollovers).
     fn get_timestamp_micros(&self, idx: usize) -> Option<i64> {
-        self.get_raw_line(idx).and_then(extract_timestamp).map(|t| t.total_micros)
+        self.get_raw_line(idx)
+            .and_then(extract_timestamp)
+            .map(|t| t.total_micros)
     }
 }
 
@@ -203,4 +214,63 @@ pub fn trim_trailing_whitespace(mut slice: &[u8]) -> &[u8] {
         }
     }
     slice
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    #[test]
+    fn test_active_log_source_is_truncated_on_disk() {
+        // 1. Stream source is never disk-truncated
+        let mut stream = StreamLogBuffer::new(100, 10);
+        stream.append_chunk(vec!["01-01 10:00:00.000 line".to_string()]);
+        let stream_src = ActiveLogSource::Stream(stream);
+        assert!(!stream_src.is_truncated_on_disk());
+
+        // 2. Heap-backed FileLogBuffer remains false even after disk truncation
+        let mut heap_file = NamedTempFile::new().expect("create heap temp");
+        writeln!(heap_file, "01-01 10:00:00.000 heap line one").unwrap();
+        heap_file.flush().unwrap();
+        let heap_src =
+            ActiveLogSource::File(FileLogBuffer::open_heap(heap_file.path()).expect("open_heap"));
+        assert!(!heap_src.is_truncated_on_disk());
+        heap_file.as_file().set_len(2).unwrap();
+        heap_file.as_file().sync_all().unwrap();
+        assert!(!heap_src.is_truncated_on_disk());
+
+        // 3. Mmap-backed FileLogBuffer reflects disk truncation
+        let mut mmap_file = NamedTempFile::new().expect("create mmap temp");
+        writeln!(mmap_file, "01-01 10:00:00.000 mmap line one with padding").unwrap();
+        mmap_file.flush().unwrap();
+        let mmap_src =
+            ActiveLogSource::File(FileLogBuffer::open_mmap(mmap_file.path()).expect("open_mmap"));
+        assert!(!mmap_src.is_truncated_on_disk());
+        mmap_file.as_file().set_len(5).unwrap();
+        mmap_file.as_file().sync_all().unwrap();
+        assert!(mmap_src.is_truncated_on_disk());
+
+        // 4. Merged(Mmap) reflects underlying truncation of any member file
+        let mut merged_a = NamedTempFile::new().expect("create merged_a");
+        let mut merged_b = NamedTempFile::new().expect("create merged_b");
+        writeln!(merged_a, "01-01 10:00:00.000 merged a line").unwrap();
+        writeln!(merged_b, "01-01 10:00:01.000 merged b line").unwrap();
+        merged_a.flush().unwrap();
+        merged_b.flush().unwrap();
+        let merged = MergedLogBuffer::from_sources(
+            vec![
+                Arc::new(FileLogBuffer::open_mmap(merged_a.path()).expect("mmap a")),
+                Arc::new(FileLogBuffer::open_mmap(merged_b.path()).expect("mmap b")),
+            ],
+            vec!["a.log".into(), "b.log".into()],
+        )
+        .expect("from_sources");
+        let merged_src = ActiveLogSource::Merged(merged);
+        assert!(!merged_src.is_truncated_on_disk());
+        merged_b.as_file().set_len(4).unwrap();
+        merged_b.as_file().sync_all().unwrap();
+        assert!(merged_src.is_truncated_on_disk());
+    }
 }

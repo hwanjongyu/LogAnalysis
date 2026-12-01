@@ -270,7 +270,9 @@ pub fn render_log_viewport(
         .bg(theme.bg_dark)
         .overflow_hidden()
         // Forensic Facets Bar
-        .children(crate::components::facets_bar::render_facets_bar(workspace, cx))
+        .children(crate::components::facets_bar::render_facets_bar(
+            workspace, cx,
+        ))
         // Main log viewport + floating bars wrapper
         .child(main_content_wrapper)
         // Collapsible Line Detail Inspector
@@ -325,11 +327,9 @@ pub fn render_jump_to_live_pill(
     }
 
     let theme = workspace.theme;
-    let has_h_scrollbar = read_h_scroll_render_snapshot(
-        &workspace.scroll_handle,
-        workspace.full_line_display,
-    )
-    .has_h_scrollbar;
+    let has_h_scrollbar =
+        read_h_scroll_render_snapshot(&workspace.scroll_handle, workspace.full_line_display)
+            .has_h_scrollbar;
 
     Some(
         div()
@@ -416,12 +416,7 @@ pub fn render_selection_action_bar(
                     .child(line_label),
             )
             // Vertical Divider
-            .child(
-                div()
-                    .w(px(1.0))
-                    .h(px(14.0))
-                    .bg(theme.border_subtle),
-            )
+            .child(div().w(px(1.0)).h(px(14.0)).bg(theme.border_subtle))
             // Button: [📄 Detail]
             .child(
                 div()
@@ -469,7 +464,11 @@ pub fn render_selection_action_bar(
                     .text_size(px(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text_primary)
-                    .tooltip(render_tooltip("Copy selected log line to clipboard", Some("Ctrl+C"), theme))
+                    .tooltip(render_tooltip(
+                        "Copy selected log line to clipboard",
+                        Some("Ctrl+C"),
+                        theme,
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.copy_selection(cx);
                     }))
@@ -491,19 +490,18 @@ pub fn render_selection_action_bar(
                     .text_size(px(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.accent)
-                    .tooltip(render_tooltip("Create instant filter rule from current selection", None, theme))
+                    .tooltip(render_tooltip(
+                        "Create instant filter rule from current selection",
+                        None,
+                        theme,
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.add_quick_filter_from_selection(false, cx);
                     }))
                     .child("+🔍 Filter Sel"),
             )
             // Vertical Divider
-            .child(
-                div()
-                    .w(px(1.0))
-                    .h(px(14.0))
-                    .bg(theme.border_subtle),
-            )
+            .child(div().w(px(1.0)).h(px(14.0)).bg(theme.border_subtle))
             // Button: [✕ Clear]
             .child(
                 div()
@@ -541,7 +539,11 @@ fn render_pane_container(
             .active_file_name
             .as_ref()
             .map(|s| s.as_ref())
-            .unwrap_or(if workspace.adb.is_streaming { "ADB Stream" } else { "Active Log" });
+            .unwrap_or(if workspace.adb.is_streaming {
+                "ADB Stream"
+            } else {
+                "Active Log"
+            });
         format!("Pane A: {}", name)
     } else {
         let name = workspace
@@ -859,7 +861,11 @@ fn render_horizontal_splitter(
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.toggle_synced_scroll(cx);
                         }))
-                        .child(if is_synced { "🔗 Synced" } else { "⛓️ Unlinked" }),
+                        .child(if is_synced {
+                            "🔗 Synced"
+                        } else {
+                            "⛓️ Unlinked"
+                        }),
                 )
                 .child(
                     div()
@@ -970,7 +976,11 @@ fn render_unstructured_line_content(
         .when(!is_stack_trace, |s| s.px(px(normal_px)))
         .whitespace_nowrap()
         .when(clip_overflow, |s| s.overflow_hidden())
-        .child(render_highlighted_text(text, search_matcher, highlight_style))
+        .child(render_highlighted_text(
+            text,
+            search_matcher,
+            highlight_style,
+        ))
 }
 
 fn push_heatmap_tick(
@@ -1018,7 +1028,9 @@ fn build_heatmap_ticks(
     let mut current_run: Option<(usize, usize, LineSeverity)> = None; // (start_idx, count, severity)
 
     for (idx, bucket) in heatmap.buckets.iter().enumerate() {
-        let severity = bucket.dominant_severity().filter(|&s| s != LineSeverity::Normal);
+        let severity = bucket
+            .dominant_severity()
+            .filter(|&s| s != LineSeverity::Normal);
         match (current_run, severity) {
             (Some((start, count, run_sev)), Some(sev)) if run_sev == sev => {
                 current_run = Some((start, count + 1, run_sev));
@@ -1411,8 +1423,7 @@ pub fn is_meaningful_json_value(val: &serde_json::Value) -> bool {
     match val {
         serde_json::Value::Object(map) => !map.is_empty(),
         serde_json::Value::Array(arr) => {
-            !arr.is_empty()
-                && (arr.len() >= 2 || arr.iter().any(|v| v.is_object() || v.is_array()))
+            !arr.is_empty() && (arr.len() >= 2 || arr.iter().any(|v| v.is_object() || v.is_array()))
         }
         _ => false,
     }
@@ -1453,8 +1464,7 @@ pub fn format_line_detail_text(
             if let Ok(pretty) = serde_json::to_string_pretty(&val) {
                 let prefix = clean_raw[..idx].trim_end();
                 let suffix = clean_raw[idx + consumed..].trim();
-                let mut out =
-                    String::with_capacity(prefix.len() + pretty.len() + suffix.len() + 4);
+                let mut out = String::with_capacity(prefix.len() + pretty.len() + suffix.len() + 4);
                 if !prefix.is_empty() {
                     out.push_str(prefix);
                     out.push('\n');
@@ -1479,8 +1489,7 @@ pub fn format_line_detail_text(
         if max_render_bytes >= LINE_DETAIL_TRUNCATION_SUFFIX.len() {
             let budget = max_render_bytes - LINE_DETAIL_TRUNCATION_SUFFIX.len();
             let cut = formatted.floor_char_boundary(budget);
-            let mut truncated =
-                String::with_capacity(cut + LINE_DETAIL_TRUNCATION_SUFFIX.len());
+            let mut truncated = String::with_capacity(cut + LINE_DETAIL_TRUNCATION_SUFFIX.len());
             truncated.push_str(&formatted[..cut]);
             truncated.push_str(LINE_DETAIL_TRUNCATION_SUFFIX);
             (truncated, true)
@@ -1697,7 +1706,8 @@ fn render_line_detail_panel(
                             (rgb(0x064e3b), rgb(0x6ee7b7)),
                             (rgb(0x7c2d12), rgb(0xfdba74)),
                         ];
-                        let (badge_bg, badge_fg) = badge_colors[(*s_id as usize) % badge_colors.len()];
+                        let (badge_bg, badge_fg) =
+                            badge_colors[(*s_id as usize) % badge_colors.len()];
                         s.child(
                             div()
                                 .px(px(5.0))
@@ -1790,7 +1800,11 @@ fn render_line_detail_panel(
                         .text_size(px(11.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme.text_muted)
-                        .tooltip(render_tooltip("Close Line Detail inspector", Some("Esc"), theme))
+                        .tooltip(render_tooltip(
+                            "Close Line Detail inspector",
+                            Some("Esc"),
+                            theme,
+                        ))
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.close_line_detail(cx);
                         }))
@@ -2009,7 +2023,11 @@ fn render_log_list(
     let is_dark_theme = workspace.is_dark_theme;
     let full_line_display_fallback = workspace.full_line_display;
     let weak_handle = weak_self.clone();
-    let list_id = if is_primary { "log-view" } else { "secondary-log-view" };
+    let list_id = if is_primary {
+        "log-view"
+    } else {
+        "secondary-log-view"
+    };
 
     let mut list = uniform_list(list_id, row_count, move |range, _window, cx| {
         let ws_opt = weak_handle.upgrade();
@@ -2101,7 +2119,11 @@ fn render_log_list(
                     }
                 };
                 let entity_handle = weak_handle.clone();
-                let row_id = if is_primary { "log-row" } else { "secondary-log-row" };
+                let row_id = if is_primary {
+                    "log-row"
+                } else {
+                    "secondary-log-row"
+                };
 
                 let gutter_el = div()
                     .w(px(64.0))
@@ -2231,10 +2253,8 @@ fn render_log_list(
                     let parsed = parse_column_line_auto(text.as_ref());
                     if parsed.time.is_some() || parsed.level_char.is_some() {
                         let time_str = parsed.time.unwrap_or("-");
-                        let (lvl_bg, lvl_fg) = crate::theme::severity_badge_colors(
-                            parsed.level_char,
-                            is_dark_theme,
-                        );
+                        let (lvl_bg, lvl_fg) =
+                            crate::theme::severity_badge_colors(parsed.level_char, is_dark_theme);
                         let level_char_str: SharedString = match parsed.level_char {
                             Some('E') | Some('e') => "E".into(),
                             Some('W') | Some('w') => "W".into(),
@@ -2248,7 +2268,7 @@ fn render_log_list(
                         let pid_tid_str: SharedString = match (parsed.pid, parsed.tid) {
                             (Some(p), Some(t)) => format!("{}/{}", p, t).into(),
                             (Some(p), None) => format!("{}/-", p).into(),
-                            (None, Some(t)) => format!("-/{}" , t).into(),
+                            (None, Some(t)) => format!("-/{}", t).into(),
                             (None, None) => "-/-".into(),
                         };
                         let tag_str = parsed.tag.unwrap_or("-");
@@ -2385,64 +2405,68 @@ fn render_log_list(
             .with_width_from_item(widest_row_idx);
     }
 
-    list = list.on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, window, cx| {
-        let (handle, last_clamped_y_cell) = if is_primary {
-            (&this.scroll_handle, &this.primary_last_clamped_scroll_y)
-        } else {
-            (
-                &this.secondary_scroll_handle,
-                &this.secondary_last_clamped_scroll_y,
-            )
-        };
-        if !this.full_line_display || !event.modifiers.shift {
-            let clamped_y = read_clamped_vertical_scroll_y(handle);
-            last_clamped_y_cell.set(clamped_y);
-            if should_evaluate_wheel_auto_scroll(
-                is_primary,
-                this.adb.is_streaming,
-                event.modifiers.shift,
-            ) {
-                let delta_y = f32::from(event.delta.pixel_delta(window.line_height()).y);
-                let max_y = f32::from(handle.0.borrow().base_handle.max_offset().height);
-                let row_h = log_row_height_px(f32::from(this.font_size));
-                let next_auto = resolve_wheel_auto_scroll(
-                    this.adb.auto_scroll,
-                    delta_y,
-                    clamped_y,
-                    max_y,
-                    row_h,
-                );
-                if next_auto != this.adb.auto_scroll {
-                    this.adb.auto_scroll = next_auto;
-                    if next_auto {
-                        this.adb.clear_unseen_live_lines();
+    list = list.on_scroll_wheel(
+        cx.listener(move |this, event: &ScrollWheelEvent, window, cx| {
+            let (handle, last_clamped_y_cell) = if is_primary {
+                (&this.scroll_handle, &this.primary_last_clamped_scroll_y)
+            } else {
+                (
+                    &this.secondary_scroll_handle,
+                    &this.secondary_last_clamped_scroll_y,
+                )
+            };
+            if !this.full_line_display || !event.modifiers.shift {
+                let clamped_y = read_clamped_vertical_scroll_y(handle);
+                last_clamped_y_cell.set(clamped_y);
+                if should_evaluate_wheel_auto_scroll(
+                    is_primary,
+                    this.adb.is_streaming,
+                    event.modifiers.shift,
+                ) {
+                    let delta_y = f32::from(event.delta.pixel_delta(window.line_height()).y);
+                    let max_y = f32::from(handle.0.borrow().base_handle.max_offset().height);
+                    let row_h = log_row_height_px(f32::from(this.font_size));
+                    let next_auto = resolve_wheel_auto_scroll(
+                        this.adb.auto_scroll,
+                        delta_y,
+                        clamped_y,
+                        max_y,
+                        row_h,
+                    );
+                    if next_auto != this.adb.auto_scroll {
+                        this.adb.auto_scroll = next_auto;
+                        if next_auto {
+                            this.adb.clear_unseen_live_lines();
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
                 }
+                return;
             }
-            return;
-        }
-        let pixel_delta = event.delta.pixel_delta(window.line_height());
-        if pixel_delta.x.is_zero() && !pixel_delta.y.is_zero() {
-            let state = handle.0.borrow();
-            let max_offset = state.base_handle.max_offset();
-            let max_x: f32 = max_offset.width.into();
-            let max_y: f32 = max_offset.height.into();
-            let cur = state.base_handle.offset();
-            let (next_x, restored_y) = compute_shift_horizontal_scroll(
-                f32::from(cur.x),
-                f32::from(pixel_delta.y),
-                max_x,
-                last_clamped_y_cell.get(),
-                max_y,
-            );
-            state.base_handle.set_offset(point(px(next_x), px(restored_y)));
-            drop(state);
-            last_clamped_y_cell.set(restored_y);
-            cx.stop_propagation();
-            cx.notify();
-        }
-    }));
+            let pixel_delta = event.delta.pixel_delta(window.line_height());
+            if pixel_delta.x.is_zero() && !pixel_delta.y.is_zero() {
+                let state = handle.0.borrow();
+                let max_offset = state.base_handle.max_offset();
+                let max_x: f32 = max_offset.width.into();
+                let max_y: f32 = max_offset.height.into();
+                let cur = state.base_handle.offset();
+                let (next_x, restored_y) = compute_shift_horizontal_scroll(
+                    f32::from(cur.x),
+                    f32::from(pixel_delta.y),
+                    max_x,
+                    last_clamped_y_cell.get(),
+                    max_y,
+                );
+                state
+                    .base_handle
+                    .set_offset(point(px(next_x), px(restored_y)));
+                drop(state);
+                last_clamped_y_cell.set(restored_y);
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }),
+    );
 
     let scroll_handle = if is_primary {
         workspace.scroll_handle.clone()
@@ -2495,8 +2519,16 @@ fn render_log_list(
         rgba(0x00000038)
     };
 
-    let track_id = if is_primary { "log-scrollbar-track" } else { "secondary-scrollbar-track" };
-    let thumb_id = if is_primary { "log-scrollbar-thumb" } else { "secondary-scrollbar-thumb" };
+    let track_id = if is_primary {
+        "log-scrollbar-track"
+    } else {
+        "secondary-scrollbar-track"
+    };
+    let thumb_id = if is_primary {
+        "log-scrollbar-thumb"
+    } else {
+        "secondary-scrollbar-thumb"
+    };
 
     let mut scrollbar_track = div()
         .id(track_id)
@@ -2528,20 +2560,18 @@ fn render_log_list(
         );
     }
 
-    scrollbar_track = scrollbar_track
-        .children(heatmap_ticks)
-        .child(
-            div()
-                .id(thumb_id)
-                .absolute()
-                .left(px(2.0))
-                .right(px(2.0))
-                .top(px(thumb_top))
-                .h(px(thumb_height))
-                .rounded_full()
-                .bg(scrollbar_thumb_color)
-                .hover(move |s| s.bg(theme.accent)),
-        );
+    scrollbar_track = scrollbar_track.children(heatmap_ticks).child(
+        div()
+            .id(thumb_id)
+            .absolute()
+            .left(px(2.0))
+            .right(px(2.0))
+            .top(px(thumb_top))
+            .h(px(thumb_height))
+            .rounded_full()
+            .bg(scrollbar_thumb_color)
+            .hover(move |s| s.bg(theme.accent)),
+    );
 
     let rendered_snapshot =
         read_h_scroll_render_snapshot(&scroll_handle, workspace.full_line_display);
@@ -2563,10 +2593,8 @@ fn render_log_list(
         .overflow_hidden()
         .on_children_prepainted(move |_, window, _cx| {
             last_clamped_y_cell.set(read_clamped_vertical_scroll_y(&scroll_handle_for_prepaint));
-            let latest = read_h_scroll_render_snapshot(
-                &scroll_handle_for_prepaint,
-                full_line_for_prepaint,
-            );
+            let latest =
+                read_h_scroll_render_snapshot(&scroll_handle_for_prepaint, full_line_for_prepaint);
             if h_scroll_snapshots_differ(rendered_snapshot, latest) {
                 let weak = weak_for_prepaint.clone();
                 window.on_next_frame(move |_, cx| {
@@ -2649,13 +2677,12 @@ fn render_log_list(
                                 };
                                 let track_left: f32 = effective.origin.x.into();
                                 let rel_x = f32::from(event.position.x) - track_left;
-                                let grab_offset = if rel_x >= thumb_left
-                                    && rel_x <= thumb_left + thumb_width
-                                {
-                                    rel_x - thumb_left
-                                } else {
-                                    thumb_width * 0.5
-                                };
+                                let grab_offset =
+                                    if rel_x >= thumb_left && rel_x <= thumb_left + thumb_width {
+                                        rel_x - thumb_left
+                                    } else {
+                                        thumb_width * 0.5
+                                    };
                                 this.h_scrollbar_drag_grab_offset = Some(grab_offset);
                                 if is_primary {
                                     this.is_dragging_h_scrollbar = true;
@@ -2826,12 +2853,18 @@ fn render_secondary_empty_state(
 }
 
 /// Helper to render a keyboard shortcut chip with label
-fn render_kbd_chip(shortcut: &'static str, label: &'static str, theme: crate::theme::Theme) -> impl IntoElement {
+fn render_kbd_chip(
+    shortcut: &'static str,
+    label: &'static str,
+    theme: crate::theme::Theme,
+) -> impl IntoElement {
     div()
         .flex()
         .items_center()
         .gap_1()
-        .child(crate::components::toolbar::render_kbd_badge(shortcut, theme))
+        .child(crate::components::toolbar::render_kbd_badge(
+            shortcut, theme,
+        ))
         .child(
             div()
                 .text_size(px(10.5))
@@ -3773,9 +3806,8 @@ mod tests {
         resolve_widest_visible_row_idx, scroll_x_from_mouse_x, truncate_inline_row_text,
         HScrollRenderSnapshot, HorizontalScrollbarMetrics, COLUMN_HEADER_HEIGHT_PX,
         H_SCROLLBAR_MIN_THUMB_WIDTH_PX, H_SCROLLBAR_TRACK_HEIGHT_PX,
-        LINE_DETAIL_JSON_PARSE_MAX_BYTES, LINE_DETAIL_TRUNCATION_SUFFIX,
-        LOG_ROW_HEIGHT_MULTIPLIER, LOG_ROW_INLINE_MAX_BYTES, LOG_ROW_INLINE_TRUNCATED_SUFFIX,
-        SCROLLBAR_TRACK_WIDTH_PX,
+        LINE_DETAIL_JSON_PARSE_MAX_BYTES, LINE_DETAIL_TRUNCATION_SUFFIX, LOG_ROW_HEIGHT_MULTIPLIER,
+        LOG_ROW_INLINE_MAX_BYTES, LOG_ROW_INLINE_TRUNCATED_SUFFIX, SCROLLBAR_TRACK_WIDTH_PX,
     };
     use gpui::{point, px, SharedString, UniformListScrollHandle};
     use loganalysis_core::{
@@ -3788,8 +3820,14 @@ mod tests {
     fn test_column_view_scrollbar_alignment_constants_and_heights() {
         assert_eq!(COLUMN_HEADER_HEIGHT_PX, 24.0);
         assert_eq!(SCROLLBAR_TRACK_WIDTH_PX, 15.0);
-        assert_eq!(aligned_list_and_scrollbar_height(600.0, false), (600.0, 600.0));
-        assert_eq!(aligned_list_and_scrollbar_height(600.0, true), (576.0, 576.0));
+        assert_eq!(
+            aligned_list_and_scrollbar_height(600.0, false),
+            (600.0, 600.0)
+        );
+        assert_eq!(
+            aligned_list_and_scrollbar_height(600.0, true),
+            (576.0, 576.0)
+        );
     }
 
     #[test]
@@ -3881,7 +3919,13 @@ mod tests {
         let trimmed = stream.trim_if_needed().expect("ring buffer should trim");
         assert_eq!(trimmed, 2);
         let live_src = ActiveLogSource::Stream(stream);
-        compiled.append_streaming_batch(&mut res, &live_src, 2..live_src.line_count(), trimmed, true);
+        compiled.append_streaming_batch(
+            &mut res,
+            &live_src,
+            2..live_src.line_count(),
+            trimmed,
+            true,
+        );
         // Surviving visible: [0 (mid_2), 3 (new_widest)] -> widest is visible row 1
         assert_eq!(res.visible_indices, vec![0, 3]);
         assert_eq!(resolve_widest_visible_row_idx(Some(&res)), Some(1));
@@ -3890,7 +3934,10 @@ mod tests {
     #[test]
     fn test_horizontal_scrollbar_math_and_snapshots() {
         // Non-finite and -0.0 normalization
-        assert_eq!(clamp_horizontal_scroll_x(f32::NAN, 100.0).to_bits(), 0.0f32.to_bits());
+        assert_eq!(
+            clamp_horizontal_scroll_x(f32::NAN, 100.0).to_bits(),
+            0.0f32.to_bits()
+        );
         assert_eq!(
             clamp_horizontal_scroll_x(f32::INFINITY, 100.0).to_bits(),
             0.0f32.to_bits()
@@ -3899,7 +3946,10 @@ mod tests {
             clamp_horizontal_scroll_x(f32::NEG_INFINITY, 100.0).to_bits(),
             0.0f32.to_bits()
         );
-        assert_eq!(clamp_horizontal_scroll_x(-50.0, f32::NAN).to_bits(), 0.0f32.to_bits());
+        assert_eq!(
+            clamp_horizontal_scroll_x(-50.0, f32::NAN).to_bits(),
+            0.0f32.to_bits()
+        );
         assert_eq!(
             clamp_horizontal_scroll_x(-50.0, f32::INFINITY).to_bits(),
             0.0f32.to_bits()
@@ -3908,19 +3958,37 @@ mod tests {
             clamp_horizontal_scroll_x(-50.0, f32::NEG_INFINITY).to_bits(),
             0.0f32.to_bits()
         );
-        assert_eq!(clamp_horizontal_scroll_x(-0.0, 100.0).to_bits(), 0.0f32.to_bits());
+        assert_eq!(
+            clamp_horizontal_scroll_x(-0.0, 100.0).to_bits(),
+            0.0f32.to_bits()
+        );
         assert_eq!(clamp_horizontal_scroll_x(-50.0, 0.0), 0.0);
         assert_eq!(clamp_horizontal_scroll_x(25.0, 100.0), 0.0);
         assert_eq!(clamp_horizontal_scroll_x(-250.0, 100.0), -100.0);
 
         // No overflow within 0.5px hysteresis (including exact 0.5px boundary) -> None
-        assert_eq!(compute_horizontal_scrollbar_metrics(400.0, 400.0, 0.0), None);
-        assert_eq!(compute_horizontal_scrollbar_metrics(400.0, 400.4, 0.0), None);
-        assert_eq!(compute_horizontal_scrollbar_metrics(400.0, 400.5, 0.0), None);
+        assert_eq!(
+            compute_horizontal_scrollbar_metrics(400.0, 400.0, 0.0),
+            None
+        );
+        assert_eq!(
+            compute_horizontal_scrollbar_metrics(400.0, 400.4, 0.0),
+            None
+        );
+        assert_eq!(
+            compute_horizontal_scrollbar_metrics(400.0, 400.5, 0.0),
+            None
+        );
         assert!(compute_horizontal_scrollbar_metrics(400.0, 400.6, 0.0).is_some());
         assert_eq!(compute_horizontal_scrollbar_metrics(0.0, 400.0, 0.0), None);
-        assert_eq!(compute_horizontal_scrollbar_metrics(f32::NAN, 400.0, 0.0), None);
-        assert_eq!(compute_horizontal_scrollbar_metrics(400.0, f32::INFINITY, 0.0), None);
+        assert_eq!(
+            compute_horizontal_scrollbar_metrics(f32::NAN, 400.0, 0.0),
+            None
+        );
+        assert_eq!(
+            compute_horizontal_scrollbar_metrics(400.0, f32::INFINITY, 0.0),
+            None
+        );
 
         // Narrow viewport (< 28.0px) clamps thumb width to viewport_width
         let narrow = compute_horizontal_scrollbar_metrics(20.0, 200.0, 0.0).unwrap();
@@ -3945,15 +4013,36 @@ mod tests {
         );
 
         // Mouse X -> scroll X: invalid / degenerate cases
-        assert_eq!(scroll_x_from_mouse_x(150.0, 0.0, 200.0, 200.0, None, 100.0), 0.0);
-        assert_eq!(scroll_x_from_mouse_x(150.0, 0.0, 20.0, 28.0, None, 100.0), 0.0);
-        assert_eq!(scroll_x_from_mouse_x(150.0, 0.0, 400.0, 200.0, None, 0.0), 0.0);
-        assert_eq!(scroll_x_from_mouse_x(f32::NAN, 0.0, 400.0, 200.0, None, 400.0), 0.0);
-        assert_eq!(scroll_x_from_mouse_x(f32::INFINITY, 0.0, 400.0, 200.0, None, 400.0), 0.0);
-        assert_eq!(scroll_x_from_mouse_x(150.0, 0.0, 400.0, 200.0, None, f32::NEG_INFINITY), 0.0);
+        assert_eq!(
+            scroll_x_from_mouse_x(150.0, 0.0, 200.0, 200.0, None, 100.0),
+            0.0
+        );
+        assert_eq!(
+            scroll_x_from_mouse_x(150.0, 0.0, 20.0, 28.0, None, 100.0),
+            0.0
+        );
+        assert_eq!(
+            scroll_x_from_mouse_x(150.0, 0.0, 400.0, 200.0, None, 0.0),
+            0.0
+        );
+        assert_eq!(
+            scroll_x_from_mouse_x(f32::NAN, 0.0, 400.0, 200.0, None, 400.0),
+            0.0
+        );
+        assert_eq!(
+            scroll_x_from_mouse_x(f32::INFINITY, 0.0, 400.0, 200.0, None, 400.0),
+            0.0
+        );
+        assert_eq!(
+            scroll_x_from_mouse_x(150.0, 0.0, 400.0, 200.0, None, f32::NEG_INFINITY),
+            0.0
+        );
 
         // Track click (centered): track spans [100, 500] -> center is 300 -> thumb_left 100 -> -200px
-        assert!((scroll_x_from_mouse_x(300.0, 100.0, 400.0, 200.0, None, 400.0) - (-200.0)).abs() < 1e-4);
+        assert!(
+            (scroll_x_from_mouse_x(300.0, 100.0, 400.0, 200.0, None, 400.0) - (-200.0)).abs()
+                < 1e-4
+        );
         assert_eq!(
             scroll_x_from_mouse_x(200.0, 100.0, 400.0, 200.0, None, 400.0).to_bits(),
             0.0f32.to_bits()
@@ -3963,13 +4052,22 @@ mod tests {
             scroll_x_from_mouse_x(0.0, 100.0, 400.0, 200.0, None, 400.0).to_bits(),
             0.0f32.to_bits()
         );
-        assert_eq!(scroll_x_from_mouse_x(900.0, 100.0, 400.0, 200.0, None, 400.0), -400.0);
+        assert_eq!(
+            scroll_x_from_mouse_x(900.0, 100.0, 400.0, 200.0, None, 400.0),
+            -400.0
+        );
         // Clicking at exact grab offset inside thumb keeps current scroll offset unchanged
         let grab_offset = 40.0;
         let click_x = 100.0 + mid.thumb_left + grab_offset;
         assert!(
-            (scroll_x_from_mouse_x(click_x, 100.0, 400.0, mid.thumb_width, Some(grab_offset), mid.max_scroll_x)
-                - (-200.0))
+            (scroll_x_from_mouse_x(
+                click_x,
+                100.0,
+                400.0,
+                mid.thumb_width,
+                Some(grab_offset),
+                mid.max_scroll_x
+            ) - (-200.0))
                 .abs()
                 < 1e-4
         );
@@ -4039,7 +4137,11 @@ mod tests {
         // read_h_scroll_render_snapshot normalizes horizontal fields when full_line_display is false
         // while always tracking vertical scroll_y and track_height across both modes.
         let handle = UniformListScrollHandle::new();
-        handle.0.borrow().base_handle.set_offset(point(px(-75.0), px(-30.0)));
+        handle
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(point(px(-75.0), px(-30.0)));
         let disabled_snap = read_h_scroll_render_snapshot(&handle, false);
         assert!(!disabled_snap.has_h_scrollbar);
         assert_eq!(disabled_snap.clamped_scroll_x, 0.0);
@@ -4053,7 +4155,11 @@ mod tests {
         assert_eq!(enabled_snap.track_height, 0.0);
 
         // Vertical scroll divergence must be detected even when full_line_display == false
-        handle.0.borrow().base_handle.set_offset(point(px(-75.0), px(-31.0)));
+        handle
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(point(px(-75.0), px(-31.0)));
         let disabled_moved = read_h_scroll_render_snapshot(&handle, false);
         assert_eq!(disabled_moved.scroll_y, 31.0);
         assert!(h_scroll_snapshots_differ(disabled_snap, disabled_moved));
@@ -4101,8 +4207,14 @@ mod tests {
     fn test_format_line_detail_text_and_json_detection() {
         // 1. Plain text preserves body and strips trailing \r\n
         let plain = format_line_detail_text("11-06 18:00:00.000 I Tag: hello\r\n", true, 4096);
-        assert_eq!(plain.display_text.as_ref(), "11-06 18:00:00.000 I Tag: hello");
-        assert_eq!(plain.char_count, "11-06 18:00:00.000 I Tag: hello".chars().count());
+        assert_eq!(
+            plain.display_text.as_ref(),
+            "11-06 18:00:00.000 I Tag: hello"
+        );
+        assert_eq!(
+            plain.char_count,
+            "11-06 18:00:00.000 I Tag: hello".chars().count()
+        );
         assert!(!plain.has_json);
         assert!(!plain.is_truncated_for_render);
 
@@ -4166,20 +4278,27 @@ mod tests {
         assert!(at_limit.has_json);
         assert!(at_limit.is_truncated_for_render);
 
-        let huge_json = format!("{{\"k\":\"{}\"}}", "x".repeat(LINE_DETAIL_JSON_PARSE_MAX_BYTES));
+        let huge_json = format!(
+            "{{\"k\":\"{}\"}}",
+            "x".repeat(LINE_DETAIL_JSON_PARSE_MAX_BYTES)
+        );
         assert!(huge_json.len() > LINE_DETAIL_JSON_PARSE_MAX_BYTES);
         let skipped = format_line_detail_text(&huge_json, true, 4096);
         assert!(!skipped.has_json);
         assert!(skipped.is_truncated_for_render);
         assert!(skipped.display_text.len() <= 4096);
-        assert!(skipped.display_text.ends_with(LINE_DETAIL_TRUNCATION_SUFFIX));
+        assert!(skipped
+            .display_text
+            .ends_with(LINE_DETAIL_TRUNCATION_SUFFIX));
 
         // 6. 500+ char spaceless token & multibyte Korean UTF-8 truncation boundary safety
         let token = "A".repeat(600);
         let token_res = format_line_detail_text(&token, true, 256);
         assert!(token_res.is_truncated_for_render);
         assert!(token_res.display_text.len() <= 256);
-        assert!(token_res.display_text.ends_with(LINE_DETAIL_TRUNCATION_SUFFIX));
+        assert!(token_res
+            .display_text
+            .ends_with(LINE_DETAIL_TRUNCATION_SUFFIX));
 
         let korean = "가나다라마바사아자차카타파하".repeat(20); // 3 bytes per char
         for max_bytes in [
@@ -4213,7 +4332,10 @@ mod tests {
         assert!(compute_highlight_ranges(line, &None).is_empty());
 
         let hit_matcher = Arc::new(CompiledMatcher::new("Normal", false, false).unwrap());
-        assert_eq!(compute_highlight_ranges(line, &Some(hit_matcher)), vec![20..26]);
+        assert_eq!(
+            compute_highlight_ranges(line, &Some(hit_matcher)),
+            vec![20..26]
+        );
 
         let miss_matcher =
             Arc::new(CompiledMatcher::new("NonExistentPattern", false, false).unwrap());
@@ -4252,8 +4374,14 @@ mod tests {
     fn test_calculate_selection_bar_top_with_split_offset() {
         use super::{calculate_selection_bar_top_with_split, SPLIT_PANE_HEADER_OFFSET_PX};
 
-        assert_eq!(calculate_selection_bar_top_with_split(false, false, false), px(10.0));
-        assert_eq!(calculate_selection_bar_top_with_split(true, false, false), px(52.0));
+        assert_eq!(
+            calculate_selection_bar_top_with_split(false, false, false),
+            px(10.0)
+        );
+        assert_eq!(
+            calculate_selection_bar_top_with_split(true, false, false),
+            px(52.0)
+        );
         assert_eq!(
             calculate_selection_bar_top_with_split(false, false, true),
             px(10.0 + SPLIT_PANE_HEADER_OFFSET_PX)
@@ -4343,12 +4471,21 @@ mod tests {
 
         // 3 items (at collapsed cap)
         let three = vec![1, 2, 3];
-        assert_eq!(visible_recent_files_slice(&three, false), (&[1, 2, 3][..], 0));
-        assert_eq!(visible_recent_files_slice(&three, true), (&[1, 2, 3][..], 0));
+        assert_eq!(
+            visible_recent_files_slice(&three, false),
+            (&[1, 2, 3][..], 0)
+        );
+        assert_eq!(
+            visible_recent_files_slice(&three, true),
+            (&[1, 2, 3][..], 0)
+        );
 
         // 5 items
         let five = vec![1, 2, 3, 4, 5];
-        assert_eq!(visible_recent_files_slice(&five, false), (&[1, 2, 3][..], 2));
+        assert_eq!(
+            visible_recent_files_slice(&five, false),
+            (&[1, 2, 3][..], 2)
+        );
         assert_eq!(
             visible_recent_files_slice(&five, true),
             (&[1, 2, 3, 4, 5][..], 0)
@@ -4370,7 +4507,10 @@ mod tests {
         assert_eq!(compute_recent_scrollbar_thumb(160.0, 0.0, 0.0), None);
         assert_eq!(compute_recent_scrollbar_thumb(160.0, 0.5, 0.0), None);
         assert_eq!(compute_recent_scrollbar_thumb(f32::NAN, 100.0, 0.0), None);
-        assert_eq!(compute_recent_scrollbar_thumb(160.0, f32::INFINITY, 0.0), None);
+        assert_eq!(
+            compute_recent_scrollbar_thumb(160.0, f32::INFINITY, 0.0),
+            None
+        );
 
         // Overflowing: track=160, max_scroll=160 => content=320 => thumb_height=80
         let (top0, h0) = compute_recent_scrollbar_thumb(160.0, 160.0, 0.0).unwrap();
@@ -4414,9 +4554,7 @@ mod tests {
 
     #[test]
     fn test_compute_recent_scroll_offset_from_mouse_y() {
-        use super::{
-            compute_recent_scroll_offset_from_mouse_y, compute_recent_scrollbar_thumb,
-        };
+        use super::{compute_recent_scroll_offset_from_mouse_y, compute_recent_scrollbar_thumb};
 
         // Invalid inputs return 0.0
         assert_eq!(
@@ -4457,8 +4595,7 @@ mod tests {
         );
 
         // Track midpoint maps to -max_scroll_y / 2 and matches thumb center
-        let mid_offset =
-            compute_recent_scroll_offset_from_mouse_y(180.0, 100.0, 160.0, 200.0);
+        let mid_offset = compute_recent_scroll_offset_from_mouse_y(180.0, 100.0, 160.0, 200.0);
         assert!((mid_offset - (-100.0)).abs() < 1e-4);
 
         // Arbitrary pointer inside scrollable range places thumb center at pointer
@@ -4547,9 +4684,15 @@ mod tests {
 
         // Non-overflow / invalid inputs return (0.0, false)
         for max_scroll in [0.0, 0.5, -5.0, f32::NAN, f32::INFINITY] {
-            assert_eq!(resolve_recent_scroll_wheel(-10.0, -16.0, max_scroll), (0.0, false));
+            assert_eq!(
+                resolve_recent_scroll_wheel(-10.0, -16.0, max_scroll),
+                (0.0, false)
+            );
         }
-        assert_eq!(resolve_recent_scroll_wheel(-10.0, f32::NAN, 170.0), (0.0, false));
+        assert_eq!(
+            resolve_recent_scroll_wheel(-10.0, f32::NAN, 170.0),
+            (0.0, false)
+        );
 
         // Top boundary (0.0): scrolling up (+delta) does not consume & reverts to 0.0;
         // scrolling down (-delta) consumes & clamps
@@ -4557,27 +4700,54 @@ mod tests {
         assert_eq!(next_top_up.to_bits(), 0.0f32.to_bits());
         assert!(!consume_top_up);
 
-        assert_eq!(resolve_recent_scroll_wheel(-0.0, 16.0, 170.0).0.to_bits(), 0.0f32.to_bits());
+        assert_eq!(
+            resolve_recent_scroll_wheel(-0.0, 16.0, 170.0).0.to_bits(),
+            0.0f32.to_bits()
+        );
 
-        assert_eq!(resolve_recent_scroll_wheel(0.0, -24.0, 170.0), (-24.0, true));
-        assert_eq!(resolve_recent_scroll_wheel(0.0, -500.0, 170.0), (-170.0, true));
+        assert_eq!(
+            resolve_recent_scroll_wheel(0.0, -24.0, 170.0),
+            (-24.0, true)
+        );
+        assert_eq!(
+            resolve_recent_scroll_wheel(0.0, -500.0, 170.0),
+            (-170.0, true)
+        );
 
         // Middle of range: consumes both up and down and clamps to [-max_scroll_y, 0.0]
-        assert_eq!(resolve_recent_scroll_wheel(-85.0, -20.0, 170.0), (-105.0, true));
-        assert_eq!(resolve_recent_scroll_wheel(-85.0, 20.0, 170.0), (-65.0, true));
+        assert_eq!(
+            resolve_recent_scroll_wheel(-85.0, -20.0, 170.0),
+            (-105.0, true)
+        );
+        assert_eq!(
+            resolve_recent_scroll_wheel(-85.0, 20.0, 170.0),
+            (-65.0, true)
+        );
         let (clamped_up, consume_mid_up) = resolve_recent_scroll_wheel(-10.0, 50.0, 170.0);
         assert_eq!(clamped_up.to_bits(), 0.0f32.to_bits());
         assert!(consume_mid_up);
 
         // Bottom boundary (-170.0): scrolling down (-delta) does not consume & reverts to -170.0;
         // scrolling up (+delta) consumes
-        assert_eq!(resolve_recent_scroll_wheel(-170.0, -16.0, 170.0), (-170.0, false));
-        assert_eq!(resolve_recent_scroll_wheel(-170.0, 24.0, 170.0), (-146.0, true));
+        assert_eq!(
+            resolve_recent_scroll_wheel(-170.0, -16.0, 170.0),
+            (-170.0, false)
+        );
+        assert_eq!(
+            resolve_recent_scroll_wheel(-170.0, 24.0, 170.0),
+            (-146.0, true)
+        );
 
         // Out-of-bounds / NaN prev_offset_y normalized safely
-        assert_eq!(resolve_recent_scroll_wheel(-999.0, -16.0, 170.0), (-170.0, false));
+        assert_eq!(
+            resolve_recent_scroll_wheel(-999.0, -16.0, 170.0),
+            (-170.0, false)
+        );
         assert_eq!(resolve_recent_scroll_wheel(50.0, 16.0, 170.0), (0.0, false));
-        assert_eq!(resolve_recent_scroll_wheel(f32::NAN, -16.0, 170.0), (-16.0, true));
+        assert_eq!(
+            resolve_recent_scroll_wheel(f32::NAN, -16.0, 170.0),
+            (-16.0, true)
+        );
     }
 
     #[test]
@@ -4658,20 +4828,32 @@ mod tests {
 
         // GPUI pixel_delta.y > 0.0 scrolls UP -> immediate unpin
         assert!(!resolve_wheel_auto_scroll(true, 1.0, -499.0, max_y, row_h));
-        assert!(!resolve_wheel_auto_scroll(false, 12.0, -200.0, max_y, row_h));
+        assert!(!resolve_wheel_auto_scroll(
+            false, 12.0, -200.0, max_y, row_h
+        ));
 
         // GPUI pixel_delta.y < 0.0 scrolls DOWN:
         // - if already following, stay following
         assert!(resolve_wheel_auto_scroll(true, -12.0, -400.0, max_y, row_h));
         // - if pinned far from bottom, stay pinned
-        assert!(!resolve_wheel_auto_scroll(false, -12.0, -400.0, max_y, row_h));
+        assert!(!resolve_wheel_auto_scroll(
+            false, -12.0, -400.0, max_y, row_h
+        ));
         // - if pinned and reaches within 1.5 rows of bottom, snap back to true
-        assert!(resolve_wheel_auto_scroll(false, -12.0, -475.0, max_y, row_h));
+        assert!(resolve_wheel_auto_scroll(
+            false, -12.0, -475.0, max_y, row_h
+        ));
 
         // Zero / non-finite delta or non-overflowing viewport preserves current state
         assert!(resolve_wheel_auto_scroll(true, 0.0, -100.0, max_y, row_h));
         assert!(!resolve_wheel_auto_scroll(false, 0.0, -490.0, max_y, row_h));
-        assert!(resolve_wheel_auto_scroll(true, f32::NAN, -100.0, max_y, row_h));
+        assert!(resolve_wheel_auto_scroll(
+            true,
+            f32::NAN,
+            -100.0,
+            max_y,
+            row_h
+        ));
         assert!(resolve_wheel_auto_scroll(true, 24.0, 0.0, 0.5, row_h));
         assert!(!resolve_wheel_auto_scroll(false, 24.0, 0.0, 0.0, row_h));
     }
@@ -4755,7 +4937,8 @@ mod tests {
         assert!(should_evaluate_wheel_auto_scroll(true, true, false));
 
         // Shift+wheel routes to horizontal scroll while preserving pinned vertical offset
-        let (next_x, restored_y) = compute_shift_horizontal_scroll(-20.0, 24.0, 300.0, -360.0, 800.0);
+        let (next_x, restored_y) =
+            compute_shift_horizontal_scroll(-20.0, 24.0, 300.0, -360.0, 800.0);
         assert_eq!(next_x.to_bits(), 0.0f32.to_bits());
         assert_eq!(restored_y, -360.0);
     }

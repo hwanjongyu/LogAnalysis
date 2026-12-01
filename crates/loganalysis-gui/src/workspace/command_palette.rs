@@ -13,9 +13,14 @@ impl LogAnalysisWorkspace {
     }
 
     pub fn open_command_palette(&mut self, cx: &mut Context<Self>) {
+        self.is_overflow_menu_open = false;
+        self.adb.is_device_selector_open = false;
         if self.filter_edit_modal.is_open {
             self.close_filter_modal(cx);
         }
+        self.bookmarks.is_note_modal_open = false;
+        self.bookmarks.note_editing_source_idx = None;
+        self.dismiss_tab_rename_modal_if_open();
         self.is_update_modal_open = false;
         self.is_command_palette_open = true;
         self.palette_selected_index = 0;
@@ -101,7 +106,14 @@ impl LogAnalysisWorkspace {
             }
             PaletteCommandId::AddFilterTab => self.add_filter_tab(cx),
             PaletteCommandId::DeleteFilterTab => self.delete_current_tab(cx),
-            PaletteCommandId::RenameFilterTab => self.rename_current_tab(cx),
+            PaletteCommandId::RenameFilterTab => {
+                self.rename_current_tab(cx);
+                if self.is_tab_rename_modal_open {
+                    if let Some(win) = window.as_mut() {
+                        win.focus(&self.tab_rename_input.read(cx).focus_handle);
+                    }
+                }
+            }
             PaletteCommandId::StartAdbStream => self.start_adb_stream(cx),
             PaletteCommandId::StopAdbStream => self.stop_adb_stream(cx),
             PaletteCommandId::TogglePauseStream => self.toggle_pause_stream(cx),

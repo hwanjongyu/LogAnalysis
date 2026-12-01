@@ -3,7 +3,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.80+-orange.svg)](https://www.rust-lang.org/)
 [![UI: GPUI](https://img.shields.io/badge/UI-GPUI%20(Zed)-blueviolet.svg)](https://gpui.rs/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests: Passing](https://img.shields.io/badge/Tests-461%2F461%20Passing-brightgreen.svg)](#running-tests)
+[![Tests: Passing](https://img.shields.io/badge/Tests-499%2F499%20Passing-brightgreen.svg)](#running-tests)
 
 **LogAnalysis** is a surgical, ultra-fast desktop log analysis and real-time Android `adb logcat` exploration tool. Inspired by the classic [TextAnalysisTool](https://textanalysistool.github.io/) and evolved from [loganalysis_gui](https://github.com/hwanjongyu/loganalysis_gui), it is re-engineered from the ground up in **pure Rust** using Zed Industries' GPU-accelerated **GPUI** framework.
 
@@ -165,6 +165,8 @@ cargo test --workspace
 | | `Ctrl + R` | Rename Current Filter Tab |
 | **ADB & Logs** | `Ctrl + Shift + R` / `Cmd + Shift + R` | Start / Stop Live ADB Logcat Stream |
 | | `Ctrl + Space` | Pause / Resume Live ADB Streaming |
+| | `Ctrl + Shift + A` / `Cmd + Shift + A` | Toggle Live ADB Auto-Scroll |
+| | `Ctrl + End` / `Cmd + Down` | Jump to Latest Log Line |
 | | `Ctrl + K` | Clear Loaded Logs |
 | **Bookmarks** | `F2` / `Ctrl + F2` | Toggle Bookmark on Selected Line |
 | | `Shift + F2` / `Alt + F2` | Jump to Previous / Next Bookmark |
@@ -172,7 +174,7 @@ cargo test --workspace
 | | `Alt + Enter` | Edit Bookmark Triage Note |
 | **Views & Layout** | `Ctrl + P` / `Cmd + P` / `Ctrl + Shift + P` / `Cmd + Shift + P` | Toggle Command Palette |
 | | `Ctrl + J` / `Cmd + J` | Toggle Filter Dock Visibility |
-| | `Ctrl + Shift + L` | Toggle Filter Dock Position (Bottom / Left) |
+| | `Ctrl + Shift + L` | Toggle Filter Dock Position (Bottom / Left / Right) |
 | | `Alt + F` | Toggle Forensic Facets Bar |
 | | `Ctrl + Shift + T` / `Cmd + Shift + T` | Toggle Throughput EPS Timeline Ribbon |
 | | `F11` / `Ctrl + Shift + Z` / `Cmd + Shift + Z` | Toggle Zen Focus Mode |

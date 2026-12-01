@@ -40,7 +40,10 @@ where
     resolve_user_log_dir_from_env_for_os(cfg!(windows), get_env)
 }
 
-pub(crate) fn resolve_user_log_dir_from_env_for_os<F>(is_windows: bool, get_env: F) -> Option<PathBuf>
+pub(crate) fn resolve_user_log_dir_from_env_for_os<F>(
+    is_windows: bool,
+    get_env: F,
+) -> Option<PathBuf>
 where
     F: Fn(&str) -> Option<String>,
 {
@@ -58,11 +61,20 @@ where
                     .join("loganalysis"),
             )
         } else {
-            non_empty("HOME")
-                .map(|home| PathBuf::from(home).join(".local").join("share").join("loganalysis"))
+            non_empty("HOME").map(|home| {
+                PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("loganalysis")
+            })
         }
     } else if let Some(home) = non_empty("HOME") {
-        Some(PathBuf::from(home).join(".local").join("share").join("loganalysis"))
+        Some(
+            PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("loganalysis"),
+        )
     } else if let Some(local_app_data) = non_empty("LOCALAPPDATA") {
         Some(PathBuf::from(local_app_data).join("loganalysis"))
     } else if let Some(app_data) = non_empty("APPDATA") {
@@ -236,9 +248,8 @@ pub(crate) fn record_crash_report(
         append_to_file(path, report);
     }
 
-    let error_line = format!(
-        "[{timestamp}] [CRITICAL_PANIC] Thread '{thread_name}' at {location}: {payload}\n"
-    );
+    let error_line =
+        format!("[{timestamp}] [CRITICAL_PANIC] Thread '{thread_name}' at {location}: {payload}\n");
 
     let state_opt = match LOG_STATE.try_lock() {
         Ok(guard) => Some(guard),
@@ -368,7 +379,10 @@ mod tests {
     #[test]
     fn test_resolve_log_paths_non_empty() {
         let paths = resolve_log_paths("test.log");
-        assert!(!paths.is_empty(), "Log paths should have at least user or cwd path");
+        assert!(
+            !paths.is_empty(),
+            "Log paths should have at least user or cwd path"
+        );
         assert_eq!(paths.len(), 1);
         assert!(paths[0].ends_with("test.log"));
         if let Some(user_dir) = resolve_user_log_dir() {
@@ -395,7 +409,12 @@ mod tests {
         });
         assert_eq!(
             dir,
-            Some(PathBuf::from("/home/testuser").join(".local").join("share").join("loganalysis"))
+            Some(
+                PathBuf::from("/home/testuser")
+                    .join(".local")
+                    .join("share")
+                    .join("loganalysis")
+            )
         );
 
         let dir = resolve_user_log_dir_from_env_for_os(false, |k| match k {
@@ -505,7 +524,10 @@ mod tests {
             |dir| created_dirs.push(dir.to_path_buf()),
         );
 
-        let expected_user_dir = PathBuf::from("/mock/userprofile").join("AppData").join("Local").join("loganalysis");
+        let expected_user_dir = PathBuf::from("/mock/userprofile")
+            .join("AppData")
+            .join("Local")
+            .join("loganalysis");
         assert_eq!(paths.len(), 1);
         assert_eq!(paths, vec![expected_user_dir.join("app.log")]);
         assert!(!paths.contains(&cwd.join("app.log")));
@@ -524,7 +546,11 @@ mod tests {
         // Must never panic regardless of bytes or stdio state
         safe_write_stderr(b"Test safe stderr write\n");
         safe_write_stderr(&[]);
-        log_event_to_path("TEST", "Unit test message via safe_write_stderr", Some(&temp_log));
+        log_event_to_path(
+            "TEST",
+            "Unit test message via safe_write_stderr",
+            Some(&temp_log),
+        );
         flush_logs();
         reset_log_writer_for_test();
 
@@ -627,8 +653,7 @@ mod tests {
             std::fs::read_to_string(&log1).expect("read log1 after path switch");
         assert!(log1_after_switch.contains("[INFO] pending before switch\n"));
 
-        let log2_before_flush =
-            std::fs::read_to_string(&log2).expect("read log2 before flush");
+        let log2_before_flush = std::fs::read_to_string(&log2).expect("read log2 before flush");
         assert!(log2_before_flush.is_empty());
 
         flush_logs();
@@ -639,7 +664,9 @@ mod tests {
         let log3 = log_dir.path().join("direct_state.log");
         let mut state = LogWriterState::default();
         state.write_line(&log3, "direct buffered\n", false);
-        assert!(std::fs::read_to_string(&log3).expect("read log3").is_empty());
+        assert!(std::fs::read_to_string(&log3)
+            .expect("read log3")
+            .is_empty());
         state.flush();
         assert_eq!(
             std::fs::read_to_string(&log3).expect("read log3 after flush"),
@@ -737,4 +764,3 @@ mod tests {
         assert!(app_written.contains("panic while holding LOG_STATE"));
     }
 }
-

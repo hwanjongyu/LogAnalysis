@@ -7,7 +7,8 @@ use tempfile::NamedTempFile;
 
 fn create_temp_logfile(content: &[u8]) -> NamedTempFile {
     let mut file = NamedTempFile::new().expect("Failed to create temp log file");
-    file.write_all(content).expect("Failed to write temp log file");
+    file.write_all(content)
+        .expect("Failed to write temp log file");
     file.flush().expect("Failed to flush temp log file");
     file
 }
@@ -18,8 +19,8 @@ fn test_integration_intra_file_year_rollover_sub_second() {
                     01-01 00:00:00.001 System boot completed\n";
     let file = create_temp_logfile(content);
 
-    let merged = MergedLogBuffer::open_multiple(&[file.path().to_path_buf()])
-        .expect("open_multiple failed");
+    let merged =
+        MergedLogBuffer::open_multiple(&[file.path().to_path_buf()]).expect("open_multiple failed");
     assert_eq!(merged.line_count(), 2);
 
     let line0 = merged.get_line(0).expect("line 0 missing");

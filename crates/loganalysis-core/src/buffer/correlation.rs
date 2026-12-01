@@ -141,7 +141,10 @@ mod tests {
 
         // Target: 18:00:20.000 exactly matches row 2
         let t2 = extract_timestamp(src.get_raw_line(2).unwrap()).unwrap();
-        assert_eq!(find_nearest_timestamp_row(&src, &vis, t2.total_micros), Some(2));
+        assert_eq!(
+            find_nearest_timestamp_row(&src, &vis, t2.total_micros),
+            Some(2)
+        );
 
         // Target: 18:00:18.000 (+8s from 10s, -2s from 20s) -> closest to row 2
         let target_18s = t2.total_micros - 2_000_000;
@@ -196,13 +199,18 @@ mod tests {
         let unstamped = MockLogSource {
             lines: vec!["no ts 0".into(), "no ts 1".into(), "no ts 2".into()],
         };
-        assert_eq!(find_nearest_timestamp_row(&unstamped, &[0, 1, 2], 12345), None);
+        assert_eq!(
+            find_nearest_timestamp_row(&unstamped, &[0, 1, 2], 12345),
+            None
+        );
 
         // Large leading unstructured block before timestamps in right half
         let mut leading_block: Vec<String> = (0..10).map(|i| format!("header {i}")).collect();
         leading_block.push("11-06 18:00:00.000 1 1 I Tag: First".into());
         leading_block.push("11-06 18:00:10.000 1 1 I Tag: Second".into());
-        let src_lead = MockLogSource { lines: leading_block };
+        let src_lead = MockLogSource {
+            lines: leading_block,
+        };
         let vis_lead: Vec<usize> = (0..src_lead.line_count()).collect();
         let t_first = extract_timestamp(src_lead.get_raw_line(10).unwrap()).unwrap();
         assert_eq!(
@@ -216,7 +224,9 @@ mod tests {
             "11-06 18:00:10.000 1 1 I Tag: Second".into(),
         ];
         trailing_block.extend((0..12).map(|i| format!("\tstack frame {i}")));
-        let src_trail = MockLogSource { lines: trailing_block };
+        let src_trail = MockLogSource {
+            lines: trailing_block,
+        };
         let vis_trail: Vec<usize> = (0..src_trail.line_count()).collect();
         let t_second = extract_timestamp(src_trail.get_raw_line(1).unwrap()).unwrap();
         assert_eq!(
@@ -242,7 +252,10 @@ mod tests {
         let vis = vec![0, 1, 2, 3];
         let ts_jan01 = file_buf.get_timestamp_micros(2).unwrap();
         assert!(ts_jan01 > file_buf.get_timestamp_micros(1).unwrap());
-        assert_eq!(find_nearest_timestamp_row(&file_buf, &vis, ts_jan01), Some(2));
+        assert_eq!(
+            find_nearest_timestamp_row(&file_buf, &vis, ts_jan01),
+            Some(2)
+        );
 
         let mut stream_buf = StreamLogBuffer::new(2, 2);
         stream_buf.append_chunk(vec![
@@ -254,10 +267,15 @@ mod tests {
         let dec59_ts = stream_buf.get_timestamp_micros(1).unwrap();
         let pre_trim_jan01 = stream_buf.get_timestamp_micros(2).unwrap();
         assert!(pre_trim_jan01 > dec59_ts);
-        assert_eq!(find_nearest_timestamp_row(&stream_buf, &vis, pre_trim_jan01), Some(2));
+        assert_eq!(
+            find_nearest_timestamp_row(&stream_buf, &vis, pre_trim_jan01),
+            Some(2)
+        );
 
         // Trim both Dec 31 lines: surviving Jan 01/02 lines keep normalized rollover anchor
-        let trimmed = stream_buf.trim_if_needed().expect("should trim 2 Dec lines");
+        let trimmed = stream_buf
+            .trim_if_needed()
+            .expect("should trim 2 Dec lines");
         assert_eq!(trimmed, 2);
         let post_trim_jan01 = stream_buf.get_timestamp_micros(0).unwrap();
         assert_eq!(post_trim_jan01, pre_trim_jan01);
@@ -266,6 +284,9 @@ mod tests {
             find_nearest_timestamp_row(&stream_buf, &[0, 1], post_trim_jan01),
             Some(0)
         );
-        assert_eq!(find_nearest_timestamp_row(&stream_buf, &[], post_trim_jan01), None);
+        assert_eq!(
+            find_nearest_timestamp_row(&stream_buf, &[], post_trim_jan01),
+            None
+        );
     }
 }

@@ -72,10 +72,9 @@ pub fn render_timeline_sparkline(
                             s.cursor_pointer()
                                 .hover(|s| s.opacity(0.8))
                                 .on_click(cx.listener(move |this, _, _window, cx| {
-                                    let src_idx_opt = this
-                                        .filter_result
-                                        .as_ref()
-                                        .and_then(|res| res.visible_indices.get(target_row).copied());
+                                    let src_idx_opt = this.filter_result.as_ref().and_then(|res| {
+                                        res.visible_indices.get(target_row).copied()
+                                    });
                                     if let Some(src_idx) = src_idx_opt {
                                         this.pause_adb_auto_scroll_for_inspection();
                                         this.select_log_row(target_row, src_idx, cx);

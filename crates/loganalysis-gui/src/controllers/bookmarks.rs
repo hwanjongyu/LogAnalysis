@@ -39,7 +39,12 @@ impl BookmarkController {
     }
 
     /// Toggles bookmark at a given source index.
-    pub fn toggle_bookmark(&mut self, source_idx: usize, text: String, severity: LineSeverity) -> bool {
+    pub fn toggle_bookmark(
+        &mut self,
+        source_idx: usize,
+        text: String,
+        severity: LineSeverity,
+    ) -> bool {
         self.manager.toggle(source_idx, text, severity)
     }
 

@@ -154,11 +154,18 @@ pub fn render_bookmark_drawer(
                                             .rounded_xs()
                                             .text_size(px(11.0))
                                             .text_color(theme.accent)
-                                            .hover(move |s| s.bg(theme.accent_muted).text_color(theme.accent_muted_fg))
+                                            .hover(move |s| {
+                                                s.bg(theme.accent_muted)
+                                                    .text_color(theme.accent_muted_fg)
+                                            })
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
-                                                this.open_note_modal_for_source_idx(b_source_idx, cx);
-                                                window.focus(&this.note_input.read(cx).focus_handle);
+                                                this.open_note_modal_for_source_idx(
+                                                    b_source_idx,
+                                                    cx,
+                                                );
+                                                window
+                                                    .focus(&this.note_input.read(cx).focus_handle);
                                             }))
                                             .child("📝 Note"),
                                     )
@@ -181,12 +188,15 @@ pub fn render_bookmark_drawer(
                                                         this.bookmarks.len(),
                                                     );
                                                 if !this.bookmarks.is_empty() {
-                                                    this.bookmark_drawer_scroll_handle.scroll_to_item(
-                                                        this.bookmarks.drawer_selected_index,
-                                                    );
+                                                    this.bookmark_drawer_scroll_handle
+                                                        .scroll_to_item(
+                                                            this.bookmarks.drawer_selected_index,
+                                                        );
                                                 }
-                                                this.status_text =
-                                                    format!("Removed bookmark on line {b_line_num}").into();
+                                                this.status_text = format!(
+                                                    "Removed bookmark on line {b_line_num}"
+                                                )
+                                                .into();
                                                 cx.notify();
                                             }))
                                             .child("✕"),
@@ -267,17 +277,13 @@ pub fn render_bookmark_drawer(
                             .items_center()
                             .justify_between()
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_size(px(14.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(theme.text_primary)
-                                            .child(format!("🔖 Bookmarks ({total_bookmarks})")),
-                                    ),
+                                div().flex().items_center().gap_2().child(
+                                    div()
+                                        .text_size(px(14.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(theme.text_primary)
+                                        .child(format!("🔖 Bookmarks ({total_bookmarks})")),
+                                ),
                             )
                             .child(
                                 div()
@@ -296,7 +302,10 @@ pub fn render_bookmark_drawer(
                                             .bg(theme.bg_card)
                                             .text_size(px(11.0))
                                             .text_color(theme.accent)
-                                            .hover(move |s| s.bg(theme.accent_muted).text_color(theme.accent_muted_fg))
+                                            .hover(move |s| {
+                                                s.bg(theme.accent_muted)
+                                                    .text_color(theme.accent_muted_fg)
+                                            })
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.prompt_export_html_report(Some(window), cx);
                                             }))

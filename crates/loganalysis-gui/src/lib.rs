@@ -27,6 +27,7 @@ use modals::bookmark_drawer::render_bookmark_drawer;
 use modals::command_palette::render_command_palette;
 use modals::filter_edit_modal::render_filter_edit_modal;
 use modals::note_edit_modal::render_note_edit_modal;
+use modals::tab_rename_modal::render_tab_rename_modal;
 use modals::update_modal::render_update_modal;
 use types::{FilterPanelPosition, InputFocusTarget};
 pub use workspace::LogAnalysisWorkspace;
@@ -190,6 +191,11 @@ impl Render for LogAnalysisWorkspace {
             .focus_handle
             .is_focused(window);
         let note_input_focused = self.note_input.read(cx).focus_handle.is_focused(window);
+        let tab_rename_input_focused = self
+            .tab_rename_input
+            .read(cx)
+            .focus_handle
+            .is_focused(window);
         let find_input_focused = self.find_input.read(cx).focus_handle.is_focused(window);
         let palette_input_focused = self.palette_input.read(cx).focus_handle.is_focused(window);
         let filter_rule_focused = self
@@ -214,6 +220,10 @@ impl Render for LogAnalysisWorkspace {
         } else if self.bookmarks.is_note_modal_open {
             if self.input_focus == InputFocusTarget::BookmarkNote && !note_input_focused {
                 window.focus(&self.note_input.read(cx).focus_handle);
+            }
+        } else if self.is_tab_rename_modal_open {
+            if self.input_focus == InputFocusTarget::TabRename && !tab_rename_input_focused {
+                window.focus(&self.tab_rename_input.read(cx).focus_handle);
             }
         } else if self.is_command_palette_open {
             if !palette_input_focused {
@@ -269,6 +279,7 @@ impl Render for LogAnalysisWorkspace {
         let palette_el = render_command_palette(self, cx);
         let bookmark_drawer_el = render_bookmark_drawer(self, cx);
         let note_modal_el = render_note_edit_modal(self, cx);
+        let tab_rename_modal_el = render_tab_rename_modal(self, cx);
         let update_modal_el = render_update_modal(self, cx);
         let resize_borders = render_window_resize_borders(is_csd, window, cx);
 
@@ -513,6 +524,9 @@ impl Render for LogAnalysisWorkspace {
                     return;
                 }
                 this.rename_current_tab(cx);
+                if this.is_tab_rename_modal_open {
+                    window.focus(&this.tab_rename_input.read(cx).focus_handle);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleTheme, _window, cx| {
                 if this.has_blocking_modal_open() {
@@ -595,6 +609,7 @@ impl Render for LogAnalysisWorkspace {
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 if this.filter_edit_modal.is_open
                     || this.bookmarks.is_note_modal_open
+                    || this.is_tab_rename_modal_open
                     || this.is_update_modal_open
                 {
                     return;
@@ -770,6 +785,7 @@ impl Render for LogAnalysisWorkspace {
             .children(palette_el)
             .children(bookmark_drawer_el)
             .children(note_modal_el)
+            .children(tab_rename_modal_el)
             .children(update_modal_el)
             .children(resize_borders)
     }
@@ -1102,7 +1118,9 @@ mod tests {
 
     #[test]
     fn test_resolve_non_modal_focus_target_matrix() {
-        use super::{resolve_non_modal_focus_target, workspace_shows_filter_dock, InputFocusTarget};
+        use super::{
+            resolve_non_modal_focus_target, workspace_shows_filter_dock, InputFocusTarget,
+        };
 
         assert_eq!(
             resolve_non_modal_focus_target(InputFocusTarget::SearchBar, true, false),

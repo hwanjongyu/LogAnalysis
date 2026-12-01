@@ -36,11 +36,9 @@ const MAX_FALLBACK_BODY_DRAIN_BYTES: usize = 16 * 1024;
 pub const GITHUB_API_LATEST_URL: &str =
     "https://api.github.com/repos/hwanjongyu/LogAnalysis/releases/latest";
 /// Secondary web endpoint used for single-hop redirect fallback on rate limits (`403`/`429`).
-pub const GITHUB_WEB_LATEST_URL: &str =
-    "https://github.com/hwanjongyu/LogAnalysis/releases/latest";
+pub const GITHUB_WEB_LATEST_URL: &str = "https://github.com/hwanjongyu/LogAnalysis/releases/latest";
 /// Strict URL prefix allowlist for release pages opened in the OS browser.
-pub const ALLOWED_RELEASE_URL_PREFIX: &str =
-    "https://github.com/hwanjongyu/LogAnalysis/releases";
+pub const ALLOWED_RELEASE_URL_PREFIX: &str = "https://github.com/hwanjongyu/LogAnalysis/releases";
 
 static UPDATE_SETTINGS_SAVE_LOCK: Mutex<()> = Mutex::new(());
 static UPDATE_SETTINGS_SAVE_GEN: AtomicU64 = AtomicU64::new(0);
@@ -160,7 +158,10 @@ impl std::fmt::Display for UpdateError {
                 write!(f, "Release URL failed security allowlist: {reason}")
             }
             UpdateError::InvalidVersion(tag) => {
-                write!(f, "Release version tag is not a stable SemVer release: {tag}")
+                write!(
+                    f,
+                    "Release version tag is not a stable SemVer release: {tag}"
+                )
             }
             UpdateError::DraftOrPrerelease => {
                 write!(f, "Latest GitHub release is a draft or prerelease.")
@@ -175,7 +176,10 @@ impl std::fmt::Display for UpdateError {
                 write!(f, "Unable to reach GitHub Releases: {reason}")
             }
             UpdateError::MissingRedirectLocation => {
-                write!(f, "GitHub fallback response did not include a redirect location.")
+                write!(
+                    f,
+                    "GitHub fallback response did not include a redirect location."
+                )
             }
             UpdateError::TlsUnavailable => {
                 write!(f, "No system TLS root certificates are available.")
@@ -427,7 +431,9 @@ pub fn sanitize_release_notes(raw: &str) -> Option<String> {
     let mut char_indices = trimmed.char_indices();
     if let Some((byte_idx, _)) = char_indices.nth(MAX_RELEASE_NOTES_CHARS) {
         let truncated = trimmed[..byte_idx].trim_end();
-        Some(format!("{truncated}\n… (view full release notes on GitHub)"))
+        Some(format!(
+            "{truncated}\n… (view full release notes on GitHub)"
+        ))
     } else {
         Some(trimmed.to_string())
     }
@@ -602,10 +608,7 @@ pub fn parse_sha256_sums(contents: &str, asset_name: &str) -> Option<[u8; 32]> {
         let mut parts = trimmed.splitn(2, char::is_whitespace);
         let hex_digest = parts.next()?.trim();
         let file_part = parts.next()?.trim_start();
-        let file_name = file_part
-            .strip_prefix('*')
-            .unwrap_or(file_part)
-            .trim();
+        let file_name = file_part.strip_prefix('*').unwrap_or(file_part).trim();
         let normalized_file = file_name.strip_prefix("./").unwrap_or(file_name);
         if normalized_file != asset_name {
             continue;
@@ -898,16 +901,15 @@ pub fn check_github_latest_release(
         req = req.header("If-None-Match", etag);
     }
 
-    let mut response = req.call().map_err(|e| UpdateError::Network(e.to_string()))?;
+    let mut response = req
+        .call()
+        .map_err(|e| UpdateError::Network(e.to_string()))?;
     let status = response.status().as_u16();
 
     match status {
         200 => {
             let new_etag = sanitize_header_value(
-                response
-                    .headers()
-                    .get("etag")
-                    .and_then(|v| v.to_str().ok()),
+                response.headers().get("etag").and_then(|v| v.to_str().ok()),
                 256,
             );
             let bytes = read_bounded_body(&mut response, MAX_GITHUB_RESPONSE_BYTES)?;
@@ -962,10 +964,7 @@ pub fn merge_loaded_update_settings(
 
 /// Merges only HTTP check cache fields from `checked` into `live`,
 /// preserving user-owned preferences (`auto_check_updates`, `skipped_version`).
-pub fn merge_check_outcome_into_settings(
-    live: &mut UpdateSettings,
-    checked: UpdateSettings,
-) {
+pub fn merge_check_outcome_into_settings(live: &mut UpdateSettings, checked: UpdateSettings) {
     live.last_checked_epoch_secs = checked.last_checked_epoch_secs;
     live.etag = checked.etag;
     live.cached_latest_release = checked.cached_latest_release;
@@ -990,9 +989,10 @@ impl LogAnalysisWorkspace {
 
             let _ = this.update(cx, |workspace, cx| {
                 let had_user_edits = workspace.update_settings_user_edit_gen > 0;
-                let live_cache_was_empty = workspace.update_settings.last_checked_epoch_secs.is_none()
-                    && workspace.update_settings.etag.is_none()
-                    && workspace.update_settings.cached_latest_release.is_none();
+                let live_cache_was_empty =
+                    workspace.update_settings.last_checked_epoch_secs.is_none()
+                        && workspace.update_settings.etag.is_none()
+                        && workspace.update_settings.cached_latest_release.is_none();
                 let loaded_had_cache = loaded.last_checked_epoch_secs.is_some()
                     || loaded.etag.is_some()
                     || loaded.cached_latest_release.is_some();
@@ -1069,8 +1069,9 @@ impl LogAnalysisWorkspace {
 
     /// Triggers an immediate manual update check, bypassing the 24-hour throttle.
     pub fn check_for_updates_manual(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.update_check_state, UpdateCheckState::Checking) {
-            // Coalesce if a manual check is already active; only bump generation if needed.
+        if !should_start_manual_update_check(&self.update_check_state) {
+            cx.notify();
+            return;
         }
         let check_gen = next_update_check_gen(&mut self.update_check_gen);
         let settings_snapshot = self.update_settings.clone();
@@ -1123,6 +1124,7 @@ impl LogAnalysisWorkspace {
         self.is_command_palette_open = false;
         self.bookmarks.is_drawer_open = false;
         self.bookmarks.is_note_modal_open = false;
+        self.dismiss_tab_rename_modal_if_open();
         if self.filter_edit_modal.is_open {
             self.close_filter_modal(cx);
         }
@@ -1246,6 +1248,13 @@ impl LogAnalysisWorkspace {
             })
             .detach();
     }
+}
+
+/// Returns `true` when a manual update check should start a new HTTP request
+/// rather than coalescing into an already-active manual check.
+#[inline]
+pub(crate) fn should_start_manual_update_check(state: &UpdateCheckState) -> bool {
+    !matches!(state, UpdateCheckState::Checking)
 }
 
 #[cfg(test)]
@@ -1457,8 +1466,8 @@ mod tests {
         assert_eq!(abs.tag_name, "v0.2.6");
         assert_eq!(abs.body, None);
 
-        let rel = parse_redirect_location_release("/hwanjongyu/LogAnalysis/releases/tag/v0.2.7")
-            .unwrap();
+        let rel =
+            parse_redirect_location_release("/hwanjongyu/LogAnalysis/releases/tag/v0.2.7").unwrap();
         assert_eq!(rel.tag_name, "v0.2.7");
         assert_eq!(
             rel.html_url,
@@ -1625,18 +1634,29 @@ mod tests {
         assert!(!loaded.auto_check_updates);
         assert_eq!(loaded.last_checked_epoch_secs, Some(123_456));
         assert_eq!(
-            loaded.cached_latest_release.as_ref().unwrap().body.as_deref(),
+            loaded
+                .cached_latest_release
+                .as_ref()
+                .unwrap()
+                .body
+                .as_deref(),
             Some("Line 1\nLine 2")
         );
 
         // Corrupt JSON -> default
         std::fs::write(&path, "{not valid json").unwrap();
-        assert_eq!(load_update_settings_from_path(&path), UpdateSettings::default());
+        assert_eq!(
+            load_update_settings_from_path(&path),
+            UpdateSettings::default()
+        );
 
         // Oversized (> 64 KiB) -> default
         let oversized = vec![b' '; MAX_UPDATE_SETTINGS_BYTES + 1];
         std::fs::write(&path, oversized).unwrap();
-        assert_eq!(load_update_settings_from_path(&path), UpdateSettings::default());
+        assert_eq!(
+            load_update_settings_from_path(&path),
+            UpdateSettings::default()
+        );
 
         // Poisoned cached html_url -> cache + etag discarded while user flags survive
         let poisoned = UpdateSettings {
@@ -1660,24 +1680,12 @@ mod tests {
         // Serialized save generation guard skips stale save generations
         let lock = Mutex::new(());
         let current_gen = AtomicU64::new(2);
-        let stale = save_update_settings_serialized_with(
-            &settings,
-            &path,
-            1,
-            &lock,
-            &current_gen,
-        )
-        .unwrap();
+        let stale =
+            save_update_settings_serialized_with(&settings, &path, 1, &lock, &current_gen).unwrap();
         assert!(!stale);
 
-        let fresh = save_update_settings_serialized_with(
-            &settings,
-            &path,
-            2,
-            &lock,
-            &current_gen,
-        )
-        .unwrap();
+        let fresh =
+            save_update_settings_serialized_with(&settings, &path, 2, &lock, &current_gen).unwrap();
         assert!(fresh);
     }
 
@@ -1781,7 +1789,10 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *./LogAnalysis-
         assert_eq!(live_edited.skipped_version.as_deref(), Some("v0.2.7"));
         assert_eq!(live_edited.last_checked_epoch_secs, Some(2000));
         assert_eq!(live_edited.etag.as_deref(), Some("\"manual-etag\""));
-        assert_eq!(live_edited.cached_latest_release, Some(manual_release.clone()));
+        assert_eq!(
+            live_edited.cached_latest_release,
+            Some(manual_release.clone())
+        );
 
         // Case 3: user_edit_gen > 0 with empty live cache -> preserves live user edits, adopts disk cache
         let mut live_edited_no_cache = UpdateSettings {
@@ -1797,7 +1808,10 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *./LogAnalysis-
         assert_eq!(live_edited_no_cache.skipped_version, None);
         assert_eq!(live_edited_no_cache.last_checked_epoch_secs, Some(1000));
         assert_eq!(live_edited_no_cache.etag.as_deref(), Some("\"disk-etag\""));
-        assert_eq!(live_edited_no_cache.cached_latest_release, Some(disk_release));
+        assert_eq!(
+            live_edited_no_cache.cached_latest_release,
+            Some(disk_release)
+        );
 
         // Case 4: user_edit_gen == 0 with already-populated manual check cache ->
         // loads disk user prefs without overwriting the live manual check cache
@@ -1853,5 +1867,33 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *./LogAnalysis-
         assert_eq!(live_before_http.last_checked_epoch_secs, Some(3000));
         assert_eq!(live_before_http.etag.as_deref(), Some("\"new-etag\""));
         assert_eq!(live_before_http.cached_latest_release, Some(manual_release));
+    }
+
+    #[test]
+    fn test_should_start_manual_update_check() {
+        use super::{should_start_manual_update_check, ReleaseInfo, UpdateCheckState};
+
+        let sample_release = ReleaseInfo {
+            tag_name: "v0.2.7".to_string(),
+            html_url: "https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.7".to_string(),
+            ..Default::default()
+        };
+
+        assert!(!should_start_manual_update_check(
+            &UpdateCheckState::Checking
+        ));
+        assert!(should_start_manual_update_check(&UpdateCheckState::Idle));
+        assert!(should_start_manual_update_check(
+            &UpdateCheckState::UpToDate {
+                checked_version: "0.2.6".to_string(),
+                release: None,
+            }
+        ));
+        assert!(should_start_manual_update_check(
+            &UpdateCheckState::UpdateAvailable(sample_release)
+        ));
+        assert!(should_start_manual_update_check(&UpdateCheckState::Error(
+            "network timeout".to_string()
+        )));
     }
 }

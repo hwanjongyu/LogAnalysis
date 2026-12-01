@@ -88,12 +88,7 @@ pub fn render_window_controls(
                     .on_click(cx.listener(|_, _, window, _| {
                         window.minimize_window();
                     }))
-                    .child(
-                        div()
-                            .w(px(10.0))
-                            .h(px(1.5))
-                            .bg(theme.text_muted),
-                    ),
+                    .child(div().w(px(10.0)).h(px(1.5)).bg(theme.text_muted)),
             )
             // Maximize / Restore Button (Crisp square outline, 40px)
             .child(
@@ -127,18 +122,15 @@ pub fn render_window_controls(
                     .items_center()
                     .justify_center()
                     .text_color(theme.text_muted)
-                    .hover(|s| s.bg(rgb(WINDOW_CLOSE_HOVER_COLOR)).text_color(rgb(0xffffff)))
+                    .hover(|s| {
+                        s.bg(rgb(WINDOW_CLOSE_HOVER_COLOR))
+                            .text_color(rgb(0xffffff))
+                    })
                     .on_click(cx.listener(|_, _, window, cx| {
                         window.remove_window();
                         cx.quit();
                     }))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .child("✕"),
-                    ),
+                    .child(div().text_xs().font_weight(FontWeight::BOLD).child("✕")),
             ),
     )
 }
-

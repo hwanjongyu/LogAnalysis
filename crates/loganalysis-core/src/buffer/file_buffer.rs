@@ -1,13 +1,11 @@
+use memmap2::Mmap;
+use parking_lot::RwLock;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use memmap2::Mmap;
-use parking_lot::RwLock;
 
-use super::timestamp::{
-    extract_timestamp_with_kind, normalize_month_day_rollover, TimestampKind,
-};
+use super::timestamp::{extract_timestamp_with_kind, normalize_month_day_rollover, TimestampKind};
 use super::{measure_display_width, trim_line_end, LogSource};
 
 const LINE_CACHE_SIZE: usize = 1024;
@@ -207,7 +205,8 @@ impl FileLogBuffer {
     }
 
     pub fn longest_line_text(&self) -> Option<String> {
-        self.longest_line_idx.and_then(|idx| self.get_line(idx).map(|c| c.into_owned()))
+        self.longest_line_idx
+            .and_then(|idx| self.get_line(idx).map(|c| c.into_owned()))
     }
 }
 
@@ -266,7 +265,9 @@ impl LogSource for FileLogBuffer {
 
     #[inline]
     fn get_timestamp_micros(&self, idx: usize) -> Option<i64> {
-        let parsed = self.get_raw_line(idx).and_then(extract_timestamp_with_kind)?;
+        let parsed = self
+            .get_raw_line(idx)
+            .and_then(extract_timestamp_with_kind)?;
         let ts = parsed.timestamp.total_micros;
         if parsed.kind == TimestampKind::MonthDayTime {
             if let Some(anchor) = self.first_month_day_anchor() {
@@ -386,7 +387,10 @@ mod tests {
 
         let buf = FileLogBuffer::open(tmp.path()).expect("open file");
         assert_eq!(buf.max_line_len(), 25);
-        assert_eq!(buf.longest_line_text().as_deref(), Some(ascii_line.as_str()));
+        assert_eq!(
+            buf.longest_line_text().as_deref(),
+            Some(ascii_line.as_str())
+        );
     }
 
     #[cfg(unix)]
@@ -461,8 +465,14 @@ mod tests {
         assert!(buf.is_heap_backed());
         assert!(!buf.is_truncated_on_disk());
         assert_eq!(buf.line_count(), 3);
-        assert_eq!(buf.get_raw_line(0), Some(&b"11-06 10:00:00.000 line zero"[..]));
-        assert_eq!(buf.get_line(1).as_deref(), Some("11-06 10:00:01.000 line one"));
+        assert_eq!(
+            buf.get_raw_line(0),
+            Some(&b"11-06 10:00:00.000 line zero"[..])
+        );
+        assert_eq!(
+            buf.get_line(1).as_deref(),
+            Some("11-06 10:00:01.000 line one")
+        );
         assert_eq!(
             buf.get_line_arc(2).as_deref(),
             Some("11-06 10:00:02.000 line two")
@@ -475,8 +485,14 @@ mod tests {
         assert!(buf.is_heap_backed());
         assert!(!buf.is_truncated_on_disk());
         assert_eq!(buf.line_count(), 3);
-        assert_eq!(buf.get_raw_line(0), Some(&b"11-06 10:00:00.000 line zero"[..]));
-        assert_eq!(buf.get_line(1).as_deref(), Some("11-06 10:00:01.000 line one"));
+        assert_eq!(
+            buf.get_raw_line(0),
+            Some(&b"11-06 10:00:00.000 line zero"[..])
+        );
+        assert_eq!(
+            buf.get_line(1).as_deref(),
+            Some("11-06 10:00:01.000 line one")
+        );
         assert_eq!(
             buf.get_line_arc(2).as_deref(),
             Some("11-06 10:00:02.000 line two")

@@ -1,6 +1,6 @@
-use std::sync::Arc;
 use gpui::SharedString;
 use loganalysis_core::{ActiveLogSource, FilterResult};
+use std::sync::Arc;
 
 /// Controller managing Dual-Pane Split View and Lockstep Synchronization state.
 #[derive(Default)]

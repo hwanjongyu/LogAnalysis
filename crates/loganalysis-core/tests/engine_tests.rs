@@ -1,6 +1,6 @@
+use loganalysis_core::*;
 use std::io::Write;
 use tempfile::NamedTempFile;
-use loganalysis_core::*;
 
 #[test]
 fn test_empty_filters_shows_all_lines() {
@@ -42,7 +42,10 @@ fn test_exclude_filter_priority() {
     let filters = vec![p1, p2];
 
     let (visible, _style, is_matched) = evaluate_and_style_line(raw_line, &filters, true, None);
-    assert!(!visible, "Line must be hidden because exclude filter matches last");
+    assert!(
+        !visible,
+        "Line must be hidden because exclude filter matches last"
+    );
     assert!(is_matched, "Rule matched even though it was excluded");
 }
 
@@ -145,7 +148,8 @@ fn test_lossy_utf8_and_binary_resilience() {
     let mut file = NamedTempFile::new().expect("create temp file");
     // Write valid line, then invalid non-UTF-8 bytes, then another valid line
     file.write_all(b"Normal line 1\n").unwrap();
-    file.write_all(b"Invalid bytes: \xff\xfe binary dump\n").unwrap();
+    file.write_all(b"Invalid bytes: \xff\xfe binary dump\n")
+        .unwrap();
     file.write_all(b"Normal line 2\n").unwrap();
     file.flush().unwrap();
 
@@ -341,15 +345,26 @@ fn test_file_buffer_and_mmap() {
     let buffer = FileLogBuffer::open(file.path()).expect("open file buffer");
     assert_eq!(buffer.line_count(), 3);
     assert_eq!(buffer.get_line(0).unwrap(), "Line 1: Alpha");
-    assert_eq!(buffer.get_line(1).unwrap(), "Line 2: Beta - longest line text here");
+    assert_eq!(
+        buffer.get_line(1).unwrap(),
+        "Line 2: Beta - longest line text here"
+    );
     assert_eq!(buffer.get_line(2).unwrap(), "Line 3: Gamma");
-    assert_eq!(buffer.longest_line_text().unwrap(), "Line 2: Beta - longest line text here");
+    assert_eq!(
+        buffer.longest_line_text().unwrap(),
+        "Line 2: Beta - longest line text here"
+    );
 
     // Test cached get_line_arc pointer equality (zero-copy cache hits)
     let arc1 = buffer.get_line_arc(0).expect("first get_line_arc");
-    let arc2 = buffer.get_line_arc(0).expect("second get_line_arc (cache hit)");
+    let arc2 = buffer
+        .get_line_arc(0)
+        .expect("second get_line_arc (cache hit)");
     assert_eq!(&*arc1, "Line 1: Alpha");
-    assert!(std::sync::Arc::ptr_eq(&arc1, &arc2), "Expected cached Arc pointer equality");
+    assert!(
+        std::sync::Arc::ptr_eq(&arc1, &arc2),
+        "Expected cached Arc pointer equality"
+    );
 
     assert!(buffer.get_line_arc(99).is_none());
 }
@@ -393,9 +408,9 @@ fn test_cyclic_search() {
 
 #[test]
 fn test_logcat_stream_handle_raii_and_lifecycle() {
+    use crossbeam_channel::unbounded;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
-    use crossbeam_channel::unbounded;
 
     let (tx, _rx) = unbounded();
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -528,17 +543,29 @@ fn test_rayon_multi_chunk_parallel_filtering_reduction() {
     ];
 
     let token = Arc::new(AtomicU64::new(1));
-    let res = execute_filtering(&stream, &filters, true, Some(&token), 1).expect("filtering completes");
+    let res =
+        execute_filtering(&stream, &filters, true, Some(&token), 1).expect("filtering completes");
 
     // All fatal and error lines are matched and visible
     assert_eq!(res.filter_counts[0], expected_fatal_count);
     assert_eq!(res.filter_counts[1], expected_error_count);
-    assert_eq!(res.total_matched_lines, expected_fatal_count + expected_error_count);
-    assert_eq!(res.visible_indices.len(), expected_fatal_count + expected_error_count);
+    assert_eq!(
+        res.total_matched_lines,
+        expected_fatal_count + expected_error_count
+    );
+    assert_eq!(
+        res.visible_indices.len(),
+        expected_fatal_count + expected_error_count
+    );
 
     // Indices must be strictly monotonically increasing across chunk boundaries
     for w in res.visible_indices.windows(2) {
-        assert!(w[0] < w[1], "Indices must be strictly sorted: {} vs {}", w[0], w[1]);
+        assert!(
+            w[0] < w[1],
+            "Indices must be strictly sorted: {} vs {}",
+            w[0],
+            w[1]
+        );
     }
 }
 
@@ -549,7 +576,9 @@ fn test_cancellation_token_filtering_and_search_abort() {
 
     let total_lines = 20_000;
     let mut stream = StreamLogBuffer::new(25_000, 1_000);
-    let chunk: Vec<String> = (0..total_lines).map(|i| format!("Log entry {}", i)).collect();
+    let chunk: Vec<String> = (0..total_lines)
+        .map(|i| format!("Log entry {}", i))
+        .collect();
     stream.append_chunk(chunk);
 
     let filters = vec![FilterRule {
@@ -562,7 +591,10 @@ fn test_cancellation_token_filtering_and_search_abort() {
     let token = Arc::new(AtomicU64::new(2));
     // Requesting execution with generation 1 -> must abort immediately and return None
     let res = execute_filtering(&stream, &filters, false, Some(&token), 1);
-    assert!(res.is_none(), "Filtering must abort when generation != token");
+    assert!(
+        res.is_none(),
+        "Filtering must abort when generation != token"
+    );
 
     // 2. Cancellation during search
     let visible_indices: Vec<usize> = (0..total_lines).collect();
@@ -574,7 +606,15 @@ fn test_cancellation_token_filtering_and_search_abort() {
     };
     token.store(99, Ordering::SeqCst);
     // Passing generation 1 with token at 99 -> must abort and return Err(SearchError::Cancelled)
-    let search_res = search_in_log(&stream, &visible_indices, &query, None, Some(&token), 1, None);
+    let search_res = search_in_log(
+        &stream,
+        &visible_indices,
+        &query,
+        None,
+        Some(&token),
+        1,
+        None,
+    );
     assert!(matches!(search_res, Err(SearchError::Cancelled)));
 }
 
@@ -588,7 +628,12 @@ fn test_zero_width_regex_highlighting_safety() {
             let ranges = matcher.find_match_ranges(sample_text, 32);
             for r in &ranges {
                 // Must strictly filter out zero-width matches (start < end)
-                assert!(r.start < r.end, "Range must not be zero-width for pattern '{}': {:?}", pat, r);
+                assert!(
+                    r.start < r.end,
+                    "Range must not be zero-width for pattern '{}': {:?}",
+                    pat,
+                    r
+                );
                 // Must be valid UTF-8 boundaries
                 assert!(sample_text.is_char_boundary(r.start));
                 assert!(sample_text.is_char_boundary(r.end));
@@ -596,7 +641,12 @@ fn test_zero_width_regex_highlighting_safety() {
             }
             // Must be strictly non-overlapping
             for w in ranges.windows(2) {
-                assert!(w[0].end <= w[1].start, "Ranges must be non-overlapping: {:?} vs {:?}", w[0], w[1]);
+                assert!(
+                    w[0].end <= w[1].start,
+                    "Ranges must be non-overlapping: {:?} vs {:?}",
+                    w[0],
+                    w[1]
+                );
             }
         }
     }
@@ -605,7 +655,7 @@ fn test_zero_width_regex_highlighting_safety() {
 #[test]
 fn test_literal_and_case_insensitive_highlight_ranges() {
     let sample = "Alpha beta ALPHA Beta alpha";
-    
+
     // Case-insensitive literal
     let matcher_ci = CompiledMatcher::new("alpha", false, false).unwrap();
     let ranges_ci = matcher_ci.find_match_ranges(sample, 32);
@@ -648,7 +698,8 @@ fn test_rule_reorder_precedence_inversion_and_anchor_stability() {
     // Order 2 (Swapped): database (idx 0), Fatal (idx 1) -> Fatal (later in list) now has precedence
     let p1_swapped = PreparedFilter::new(rule_db, 0).unwrap();
     let p2_swapped = PreparedFilter::new(rule_fatal, 1).unwrap();
-    let (_, style2, _) = evaluate_and_style_line(sample_line, &[p1_swapped, p2_swapped], true, None);
+    let (_, style2, _) =
+        evaluate_and_style_line(sample_line, &[p1_swapped, p2_swapped], true, None);
     assert_eq!(style2.bg_hex, parse_color_spec("Red", true));
 
     // Anchor stability check
@@ -685,7 +736,7 @@ fn test_text_only_filter_inherits_theme_bg() {
     let raw_line = b"W/Network: Packet loss detected on interface wlan0";
     let rule = FilterRule {
         text: "Network".to_string(),
-        bg_color: "None".to_string(), // Transparent background
+        bg_color: "None".to_string(),  // Transparent background
         text_color: "Red".to_string(), // Custom text color
         active: true,
         ..Default::default()
@@ -696,7 +747,10 @@ fn test_text_only_filter_inherits_theme_bg() {
 
     assert!(visible);
     assert!(is_matched);
-    assert_eq!(style.bg_hex, None, "Background must remain None (transparent)");
+    assert_eq!(
+        style.bg_hex, None,
+        "Background must remain None (transparent)"
+    );
     assert_eq!(style.fg_hex, parse_color_spec("Red", false));
     assert_eq!(style.fg_hex, Some(0xFF0000));
 }
@@ -741,9 +795,21 @@ fn test_filter_hit_counts_by_uuid_with_disabled_rules_and_multiple_tabs() {
     let res = execute_filtering(&stream, &rules, true, None, 0).expect("Filtering should succeed");
 
     // Verify UUID-keyed lookup
-    assert_eq!(res.count_for_rule(&rule_inactive.id), 0, "Inactive rule count must be 0");
-    assert_eq!(res.count_for_rule(&rule_db.id), 3, "Database rule count must be exactly 3");
-    assert_eq!(res.count_for_rule(&rule_net.id), 1, "Network rule count must be exactly 1");
+    assert_eq!(
+        res.count_for_rule(&rule_inactive.id),
+        0,
+        "Inactive rule count must be 0"
+    );
+    assert_eq!(
+        res.count_for_rule(&rule_db.id),
+        3,
+        "Database rule count must be exactly 3"
+    );
+    assert_eq!(
+        res.count_for_rule(&rule_net.id),
+        1,
+        "Network rule count must be exactly 1"
+    );
 
     // Non-existent UUID must return 0
     let random_id = uuid::Uuid::new_v4();
@@ -766,10 +832,10 @@ fn test_scan_adb_devices_nonblocking_timeout_reap() {
 
 #[test]
 fn test_stream_log_lines_immediate_flush_and_stop_flag() {
+    use crossbeam_channel::bounded;
     use std::io::{BufReader, Cursor};
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
-    use crossbeam_channel::bounded;
 
     let (tx, rx) = bounded(16);
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -782,7 +848,10 @@ fn test_stream_log_lines_immediate_flush_and_stop_flag() {
 
     let batch = rx.try_recv().expect("Single line must flush immediately");
     assert_eq!(batch.len(), 1);
-    assert_eq!(batch[0], "11-04 18:30:00.123 1000 1001 I SingleLogLine: Hello ADB");
+    assert_eq!(
+        batch[0],
+        "11-04 18:30:00.123 1000 1001 I SingleLogLine: Hello ADB"
+    );
 
     // Multiple lines test
     let (tx2, rx2) = bounded(16);
@@ -806,10 +875,10 @@ fn test_stream_log_lines_immediate_flush_and_stop_flag() {
 
 #[test]
 fn test_stream_log_lines_bounded_line_reader() {
+    use crossbeam_channel::bounded;
     use std::io::{BufReader, Cursor};
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
-    use crossbeam_channel::bounded;
 
     let (tx, rx) = bounded(16);
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -842,7 +911,10 @@ fn test_stream_log_buffer_in_place_arc_get_mut_and_fallback() {
     // Case 1: Uniquely owned Arc - must succeed in-place with Arc::get_mut (zero Arc<str> pointer cloning)
     if let Some(src) = &mut log_source {
         let is_unique = Arc::get_mut(src).is_some();
-        assert!(is_unique, "Log source Arc must be unique before concurrent tasks");
+        assert!(
+            is_unique,
+            "Log source Arc must be unique before concurrent tasks"
+        );
 
         if let Some(ActiveLogSource::Stream(ref mut stream)) = Arc::get_mut(src) {
             stream.append_chunk(batch1);
@@ -858,7 +930,10 @@ fn test_stream_log_buffer_in_place_arc_get_mut_and_fallback() {
 
     if let Some(src) = &mut log_source {
         // Arc::get_mut must return None because background_ref exists
-        assert!(Arc::get_mut(src).is_none(), "Arc::get_mut must be None when shared");
+        assert!(
+            Arc::get_mut(src).is_none(),
+            "Arc::get_mut must be None when shared"
+        );
 
         // Safe fallback clone: mutates independent instance without corrupting background task
         if let ActiveLogSource::Stream(ref stream) = **src {
@@ -905,7 +980,10 @@ fn test_bounded_channel_disconnect_semantics() {
 
     // After draining, next try_recv must return Disconnected
     assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
-    assert!(is_disconnected, "Loop must have detected disconnection after draining");
+    assert!(
+        is_disconnected,
+        "Loop must have detected disconnection after draining"
+    );
 }
 
 #[test]
@@ -971,10 +1049,30 @@ fn test_multi_filter_matcher_aho_corasick_consistency() {
             Some(&mut counts_multi),
         );
 
-        assert_eq!(vis_seq, vis_multi, "Visibility mismatch on line: {:?}", String::from_utf8_lossy(raw));
-        assert_eq!(style_seq, style_multi, "Style mismatch on line: {:?}", String::from_utf8_lossy(raw));
-        assert_eq!(mat_seq, mat_multi, "Matched mismatch on line: {:?}", String::from_utf8_lossy(raw));
-        assert_eq!(counts_seq, counts_multi, "Hit counts mismatch on line: {:?}", String::from_utf8_lossy(raw));
+        assert_eq!(
+            vis_seq,
+            vis_multi,
+            "Visibility mismatch on line: {:?}",
+            String::from_utf8_lossy(raw)
+        );
+        assert_eq!(
+            style_seq,
+            style_multi,
+            "Style mismatch on line: {:?}",
+            String::from_utf8_lossy(raw)
+        );
+        assert_eq!(
+            mat_seq,
+            mat_multi,
+            "Matched mismatch on line: {:?}",
+            String::from_utf8_lossy(raw)
+        );
+        assert_eq!(
+            counts_seq,
+            counts_multi,
+            "Hit counts mismatch on line: {:?}",
+            String::from_utf8_lossy(raw)
+        );
     }
 }
 
@@ -1049,7 +1147,10 @@ fn test_append_streaming_batch_incremental_vs_full() {
     assert_eq!(incremental_res.visible_indices, full_res.visible_indices);
     assert_eq!(incremental_res.visible_styles, full_res.visible_styles);
     assert_eq!(incremental_res.filter_counts, full_res.filter_counts);
-    assert_eq!(incremental_res.total_matched_lines, full_res.total_matched_lines);
+    assert_eq!(
+        incremental_res.total_matched_lines,
+        full_res.total_matched_lines
+    );
     for rule in &rules {
         assert_eq!(
             incremental_res.count_for_rule(&rule.id),
@@ -1148,7 +1249,11 @@ fn test_resolve_adb_path_home_auto_detection() {
     let adb_path = resolve_adb_path();
     // Must return a valid non-empty path ending in "adb" (or "adb.exe" on Windows)
     let file_name = adb_path.file_name().and_then(|f| f.to_str()).unwrap_or("");
-    assert!(file_name.starts_with("adb"), "ADB binary name must start with adb, got: {:?}", adb_path);
+    assert!(
+        file_name.starts_with("adb"),
+        "ADB binary name must start with adb, got: {:?}",
+        adb_path
+    );
 
     // Test with temporary mock HOME directory
     let temp_home = tempfile::tempdir().expect("tempdir");
@@ -1167,7 +1272,10 @@ fn test_resolve_adb_path_home_auto_detection() {
     std::env::set_var("HOME", temp_home.path());
 
     let resolved = resolve_adb_path();
-    assert_eq!(resolved, mock_adb_file, "Must resolve mock adb inside user home Android SDK directory");
+    assert_eq!(
+        resolved, mock_adb_file,
+        "Must resolve mock adb inside user home Android SDK directory"
+    );
 
     // Restore env
     if let Some(h) = old_home {
@@ -1330,34 +1438,41 @@ fn test_compiled_stream_filters_parity_with_append_streaming_batch() {
         "E/Probe: healthcheck Auth skip".to_string(), // excluded by r_exclude despite matching Auth
     ];
 
-    let assert_incremental_eq = |a: &FilterResult, b: &FilterResult, check_widest: bool, label: &str| {
-        assert_eq!(a.visible_indices, b.visible_indices, "{label}: visible_indices");
-        assert_eq!(a.visible_styles, b.visible_styles, "{label}: visible_styles");
-        assert_eq!(
-            a.visible_filter_matches, b.visible_filter_matches,
-            "{label}: visible_filter_matches"
-        );
-        assert_eq!(
-            a.excluded_filter_matches, b.excluded_filter_matches,
-            "{label}: excluded_filter_matches"
-        );
-        assert_eq!(a.filter_counts, b.filter_counts, "{label}: filter_counts");
-        assert_eq!(a.rule_counts, b.rule_counts, "{label}: rule_counts");
-        assert_eq!(
-            a.total_matched_lines, b.total_matched_lines,
-            "{label}: total_matched_lines"
-        );
-        if check_widest {
+    let assert_incremental_eq =
+        |a: &FilterResult, b: &FilterResult, check_widest: bool, label: &str| {
             assert_eq!(
-                a.widest_visible_text, b.widest_visible_text,
-                "{label}: widest_visible_text"
+                a.visible_indices, b.visible_indices,
+                "{label}: visible_indices"
             );
             assert_eq!(
-                a.widest_visible_length, b.widest_visible_length,
-                "{label}: widest_visible_length"
+                a.visible_styles, b.visible_styles,
+                "{label}: visible_styles"
             );
-        }
-    };
+            assert_eq!(
+                a.visible_filter_matches, b.visible_filter_matches,
+                "{label}: visible_filter_matches"
+            );
+            assert_eq!(
+                a.excluded_filter_matches, b.excluded_filter_matches,
+                "{label}: excluded_filter_matches"
+            );
+            assert_eq!(a.filter_counts, b.filter_counts, "{label}: filter_counts");
+            assert_eq!(a.rule_counts, b.rule_counts, "{label}: rule_counts");
+            assert_eq!(
+                a.total_matched_lines, b.total_matched_lines,
+                "{label}: total_matched_lines"
+            );
+            if check_widest {
+                assert_eq!(
+                    a.widest_visible_text, b.widest_visible_text,
+                    "{label}: widest_visible_text"
+                );
+                assert_eq!(
+                    a.widest_visible_length, b.widest_visible_length,
+                    "{label}: widest_visible_length"
+                );
+            }
+        };
 
     for show_only_filtered in [true, false] {
         let mut stream = StreamLogBuffer::new(6, 2);
@@ -1425,7 +1540,9 @@ fn test_compiled_stream_filters_parity_with_append_streaming_batch() {
             .filter_map(|i| stream.get_line(i).map(|s| s.into_owned()))
             .collect();
         shrink_stream.append_chunk(remaining_lines);
-        let trimmed_only = shrink_stream.trim_if_needed().expect("shrink should trim 1");
+        let trimmed_only = shrink_stream
+            .trim_if_needed()
+            .expect("shrink should trim 1");
         assert_eq!(trimmed_only, 1);
 
         compiled.append_streaming_batch(
@@ -1488,7 +1605,12 @@ fn test_compiled_stream_filters_parity_with_append_streaming_batch() {
             true,
             "trim-excluded compiled vs standalone",
         );
-        assert_incremental_eq(&compiled_res, &full_4, true, "trim-excluded compiled vs full");
+        assert_incremental_eq(
+            &compiled_res,
+            &full_4,
+            true,
+            "trim-excluded compiled vs full",
+        );
     }
 }
 
@@ -1695,10 +1817,14 @@ fn test_excluded_line_partial_trim_and_shift_parity() {
             &rules,
             show_only_filtered,
         );
-        let full_1 = execute_filtering(&stream, &rules, show_only_filtered, None, 0).expect("full 1");
+        let full_1 =
+            execute_filtering(&stream, &rules, show_only_filtered, None, 0).expect("full 1");
         assert_eq!(compiled_res.filter_counts, full_1.filter_counts);
         assert_eq!(compiled_res.rule_counts, full_1.rule_counts);
-        assert_eq!(compiled_res.excluded_filter_matches, full_1.excluded_filter_matches);
+        assert_eq!(
+            compiled_res.excluded_filter_matches,
+            full_1.excluded_filter_matches
+        );
         assert_eq!(compiled_res.visible_indices, full_1.visible_indices);
         assert_eq!(compiled_res.total_matched_lines, full_1.total_matched_lines);
         assert_eq!(standalone_res.filter_counts, full_1.filter_counts);
@@ -1714,7 +1840,13 @@ fn test_excluded_line_partial_trim_and_shift_parity() {
         ]);
         let trimmed_2 = stream.trim_if_needed().expect("phase 2 trim");
         assert_eq!(trimmed_2, 2);
-        compiled.append_streaming_batch(&mut compiled_res, &stream, 3..5, trimmed_2, show_only_filtered);
+        compiled.append_streaming_batch(
+            &mut compiled_res,
+            &stream,
+            3..5,
+            trimmed_2,
+            show_only_filtered,
+        );
         append_streaming_batch(
             &mut standalone_res,
             &stream,
@@ -1723,10 +1855,14 @@ fn test_excluded_line_partial_trim_and_shift_parity() {
             &rules,
             show_only_filtered,
         );
-        let full_2 = execute_filtering(&stream, &rules, show_only_filtered, None, 0).expect("full 2");
+        let full_2 =
+            execute_filtering(&stream, &rules, show_only_filtered, None, 0).expect("full 2");
         assert_eq!(compiled_res.filter_counts, full_2.filter_counts);
         assert_eq!(compiled_res.rule_counts, full_2.rule_counts);
-        assert_eq!(compiled_res.excluded_filter_matches, full_2.excluded_filter_matches);
+        assert_eq!(
+            compiled_res.excluded_filter_matches,
+            full_2.excluded_filter_matches
+        );
         assert_eq!(compiled_res.visible_indices, full_2.visible_indices);
         assert_eq!(compiled_res.total_matched_lines, full_2.total_matched_lines);
         assert_eq!(standalone_res.filter_counts, full_2.filter_counts);
@@ -1743,7 +1879,13 @@ fn test_excluded_line_partial_trim_and_shift_parity() {
         ]);
         let trimmed_3 = stream.trim_if_needed().expect("phase 3 trim");
         assert_eq!(trimmed_3, 2);
-        compiled.append_streaming_batch(&mut compiled_res, &stream, 3..5, trimmed_3, show_only_filtered);
+        compiled.append_streaming_batch(
+            &mut compiled_res,
+            &stream,
+            3..5,
+            trimmed_3,
+            show_only_filtered,
+        );
         append_streaming_batch(
             &mut standalone_res,
             &stream,
@@ -1752,10 +1894,14 @@ fn test_excluded_line_partial_trim_and_shift_parity() {
             &rules,
             show_only_filtered,
         );
-        let full_3 = execute_filtering(&stream, &rules, show_only_filtered, None, 0).expect("full 3");
+        let full_3 =
+            execute_filtering(&stream, &rules, show_only_filtered, None, 0).expect("full 3");
         assert_eq!(compiled_res.filter_counts, full_3.filter_counts);
         assert_eq!(compiled_res.rule_counts, full_3.rule_counts);
-        assert_eq!(compiled_res.excluded_filter_matches, full_3.excluded_filter_matches);
+        assert_eq!(
+            compiled_res.excluded_filter_matches,
+            full_3.excluded_filter_matches
+        );
         assert_eq!(compiled_res.visible_indices, full_3.visible_indices);
         assert_eq!(compiled_res.total_matched_lines, full_3.total_matched_lines);
         assert_eq!(standalone_res.filter_counts, full_3.filter_counts);
@@ -1772,18 +1918,33 @@ fn test_excluded_line_partial_trim_and_shift_parity() {
         tail_stream.append_chunk(all_remaining);
         let trimmed_4 = tail_stream.trim_if_needed().expect("phase 4 trim");
         assert_eq!(trimmed_4, 3);
-        compiled.append_streaming_batch(&mut compiled_res, &tail_stream, 2..2, trimmed_4, show_only_filtered);
+        compiled.append_streaming_batch(
+            &mut compiled_res,
+            &tail_stream,
+            2..2,
+            trimmed_4,
+            show_only_filtered,
+        );
         let full_4 =
             execute_filtering(&tail_stream, &rules, show_only_filtered, None, 0).expect("full 4");
         assert_eq!(compiled_res.filter_counts, full_4.filter_counts);
         assert_eq!(compiled_res.rule_counts, full_4.rule_counts);
-        assert_eq!(compiled_res.excluded_filter_matches, full_4.excluded_filter_matches);
+        assert_eq!(
+            compiled_res.excluded_filter_matches,
+            full_4.excluded_filter_matches
+        );
         assert_eq!(compiled_res.visible_indices, full_4.visible_indices);
         assert_eq!(compiled_res.total_matched_lines, full_4.total_matched_lines);
 
         // Phase 5: Drain remaining tail to 0
         tail_stream.clear();
-        compiled.append_streaming_batch(&mut compiled_res, &tail_stream, 0..0, 2, show_only_filtered);
+        compiled.append_streaming_batch(
+            &mut compiled_res,
+            &tail_stream,
+            0..0,
+            2,
+            show_only_filtered,
+        );
         let full_5 =
             execute_filtering(&tail_stream, &rules, show_only_filtered, None, 0).expect("full 5");
         assert_eq!(compiled_res.filter_counts, vec![0, 0, 0]);
@@ -1849,13 +2010,24 @@ fn test_execute_filtering_cjk_display_width_and_streaming_trim_shrink() {
     stream.append_chunk(vec![small_10.clone()]);
     let trimmed_1 = stream.trim_if_needed().unwrap();
     assert_eq!(trimmed_1, 1);
-    append_streaming_batch_with_matcher(&mut inc, &stream, 2..3, trimmed_1, &prepared, &multi, false);
+    append_streaming_batch_with_matcher(
+        &mut inc,
+        &stream,
+        2..3,
+        trimmed_1,
+        &prepared,
+        &multi,
+        false,
+    );
     assert_eq!(inc.widest_visible_length, 20);
     assert_eq!(inc.widest_visible_text, med_cjk_20);
     assert_eq!(inc.widest_visible_source_idx, Some(0));
 
     let full_after_1 = execute_filtering(&stream, &rules, false, None, 0).unwrap();
-    assert_eq!(inc.widest_visible_length, full_after_1.widest_visible_length);
+    assert_eq!(
+        inc.widest_visible_length,
+        full_after_1.widest_visible_length
+    );
     assert_eq!(inc.widest_visible_text, full_after_1.widest_visible_text);
 
     // Trim med_cjk_20 (no append): widest shrinks from 20 to 10 (small_10 at surviving idx 1)
@@ -1863,7 +2035,15 @@ fn test_execute_filtering_cjk_display_width_and_streaming_trim_shrink() {
     stream_2.append_chunk(vec![med_cjk_20, narrow_8, small_10.clone()]);
     let trimmed_2 = stream_2.trim_if_needed().unwrap();
     assert_eq!(trimmed_2, 1);
-    append_streaming_batch_with_matcher(&mut inc, &stream_2, 2..2, trimmed_2, &prepared, &multi, false);
+    append_streaming_batch_with_matcher(
+        &mut inc,
+        &stream_2,
+        2..2,
+        trimmed_2,
+        &prepared,
+        &multi,
+        false,
+    );
     assert_eq!(inc.widest_visible_length, 10);
     assert_eq!(inc.widest_visible_text, small_10);
     assert_eq!(inc.widest_visible_source_idx, Some(1));

@@ -482,16 +482,14 @@ mod tests {
         let options = HtmlReportOptions {
             file_name: "test.log".into(),
             total_lines: 1000,
-            bookmarks: vec![
-                Bookmark {
-                    source_idx: 42,
-                    line_number: 43,
-                    text: "11-06 18:32:00 E Tag: Fatal crash trace".into(),
-                    note: Some("Crash root cause".into()),
-                    severity: LineSeverity::Error,
-                    created_at_epoch: 1730935949,
-                },
-            ],
+            bookmarks: vec![Bookmark {
+                source_idx: 42,
+                line_number: 43,
+                text: "11-06 18:32:00 E Tag: Fatal crash trace".into(),
+                note: Some("Crash root cause".into()),
+                severity: LineSeverity::Error,
+                created_at_epoch: 1730935949,
+            }],
         };
 
         let html = generate_html_report(&options);

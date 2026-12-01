@@ -1,9 +1,9 @@
-use std::sync::atomic::Ordering;
 use gpui::*;
 use loganalysis_core::*;
+use std::sync::atomic::Ordering;
 
-use crate::types::InputFocusTarget;
 use super::LogAnalysisWorkspace;
+use crate::types::InputFocusTarget;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchOutcomeUpdate {
@@ -113,6 +113,10 @@ impl LogAnalysisWorkspace {
         let Some(res) = self.filter_result.clone() else {
             return;
         };
+        if self.handle_truncated_source_if_detected(&source, false, cx) {
+            self.search_ctrl.match_status = None;
+            return;
+        }
 
         let query = SearchQuery {
             pattern: self.search_ctrl.query.clone(),
@@ -158,7 +162,8 @@ impl LogAnalysisWorkspace {
                     .await;
 
                 let _ = this.update(&mut async_cx, |workspace, cx| {
-                    let current_search_gen = workspace.search_ctrl.cancel_gen.load(Ordering::SeqCst);
+                    let current_search_gen =
+                        workspace.search_ctrl.cancel_gen.load(Ordering::SeqCst);
                     let current_filter_gen = workspace.filter_cancel_gen.load(Ordering::SeqCst);
                     let current_total_trimmed =
                         workspace.log_source.as_ref().map(|s| s.total_trimmed());
@@ -263,9 +268,8 @@ mod tests {
 
     #[test]
     fn test_format_search_outcome_invalid_regex() {
-        let outcome = format_search_outcome(Err(SearchError::InvalidRegex(
-            "unclosed group".to_string(),
-        )));
+        let outcome =
+            format_search_outcome(Err(SearchError::InvalidRegex("unclosed group".to_string())));
         assert_eq!(
             outcome,
             SearchOutcomeUpdate {
@@ -337,16 +341,52 @@ mod tests {
         assert!(is_search_result_current(10, 10, 2, 2, 5, 5, Some(100), 100));
 
         // Stale search_gen (superseded search or abort_ongoing_searches) -> rejected
-        assert!(!is_search_result_current(11, 10, 2, 2, 5, 5, Some(100), 100));
+        assert!(!is_search_result_current(
+            11,
+            10,
+            2,
+            2,
+            5,
+            5,
+            Some(100),
+            100
+        ));
 
         // Stale source_gen (file/stream replaced) -> rejected
-        assert!(!is_search_result_current(10, 10, 3, 2, 5, 5, Some(100), 100));
+        assert!(!is_search_result_current(
+            10,
+            10,
+            3,
+            2,
+            5,
+            5,
+            Some(100),
+            100
+        ));
 
         // Stale filter_gen (filters reapplied) -> rejected
-        assert!(!is_search_result_current(10, 10, 2, 2, 6, 5, Some(100), 100));
+        assert!(!is_search_result_current(
+            10,
+            10,
+            2,
+            2,
+            6,
+            5,
+            Some(100),
+            100
+        ));
 
         // Stale total_trimmed (ADB ring buffer trimmed) -> rejected
-        assert!(!is_search_result_current(10, 10, 2, 2, 5, 5, Some(150), 100));
+        assert!(!is_search_result_current(
+            10,
+            10,
+            2,
+            2,
+            5,
+            5,
+            Some(150),
+            100
+        ));
 
         // Missing log_source -> rejected
         assert!(!is_search_result_current(10, 10, 2, 2, 5, 5, None, 100));

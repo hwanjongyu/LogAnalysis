@@ -10,8 +10,8 @@ use loganalysis_core::buffer::merged_buffer::MergedLogBuffer;
 use loganalysis_core::buffer::timestamp::{compute_delta_micros, extract_timestamp};
 use loganalysis_core::buffer::LogSource;
 use loganalysis_core::filter::matcher::has_nested_repetition;
-use loganalysis_core::{CompiledMatcher, FilterError};
 use loganalysis_core::search::fuzzy_match_detailed;
+use loganalysis_core::{CompiledMatcher, FilterError};
 use std::io::Write;
 use std::time::Instant;
 use tempfile::NamedTempFile;
@@ -29,7 +29,11 @@ fn challenge_1_truncated_strings_no_panics() {
         let prefix = &standard[..len];
         let parsed = parse_logcat_column_line(prefix);
         if len < 18 {
-            assert!(parsed.time.is_none(), "Prefix of length {} should not have time", len);
+            assert!(
+                parsed.time.is_none(),
+                "Prefix of length {} should not have time",
+                len
+            );
             assert_eq!(parsed.message, prefix);
         }
     }
@@ -92,7 +96,9 @@ fn challenge_1_fuzz_synthetic_mutations() {
     };
 
     let base = "11-06 18:00:00.123  1000  2000 E TagName: Test message 123";
-    let chars = [' ', '\t', '-', ':', '.', '0', '9', 'E', 'x', '🔥', '가', '\0', '\n'];
+    let chars = [
+        ' ', '\t', '-', ':', '.', '0', '9', 'E', 'x', '🔥', '가', '\0', '\n',
+    ];
 
     for _ in 0..10_000 {
         let mut s = String::with_capacity(60);
@@ -249,7 +255,10 @@ fn challenge_3_feb29_mar01_monotonicity_and_calendar_math() {
 
     // Delta between 23:59:59.999 and 00:00:00.000 next day is exactly 1 millisecond = 1000 micros
     let delta = compute_delta_micros(ts_feb29, ts_mar01);
-    assert_eq!(delta, 1_000, "Delta between 02-29 23:59:59.999 and 03-01 00:00:00.000 must be 1000 µs");
+    assert_eq!(
+        delta, 1_000,
+        "Delta between 02-29 23:59:59.999 and 03-01 00:00:00.000 must be 1000 µs"
+    );
 
     // Verify all 366 days in leap year table are strictly monotonic
     let days_in_month = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
@@ -272,7 +281,10 @@ fn challenge_3_feb29_mar01_monotonicity_and_calendar_math() {
             total_days_tested += 1;
         }
     }
-    assert_eq!(total_days_tested, 366, "Must test exactly 366 days in leap year");
+    assert_eq!(
+        total_days_tested, 366,
+        "Must test exactly 366 days in leap year"
+    );
 }
 
 #[test]
@@ -331,19 +343,35 @@ fn challenge_3_reverse_order_multi_file_merge() {
         // Line 0..3 must be from dec31 file
         for idx in 0..3 {
             let line = merged.get_line(idx).unwrap();
-            assert!(line.contains("Dec 31"), "Line {} should be Dec 31, got: {}", idx, line);
+            assert!(
+                line.contains("Dec 31"),
+                "Line {} should be Dec 31, got: {}",
+                idx,
+                line
+            );
         }
         // Line 3..5 must be from jan01 file
         for idx in 3..5 {
             let line = merged.get_line(idx).unwrap();
-            assert!(line.contains("Jan 01"), "Line {} should be Jan 01, got: {}", idx, line);
+            assert!(
+                line.contains("Jan 01"),
+                "Line {} should be Jan 01, got: {}",
+                idx,
+                line
+            );
         }
 
         // Timestamps must be strictly monotonic throughout
         let mut prev_ts = 0i64;
         for idx in 0..5 {
             let ts = merged.get_timestamp_micros(idx).expect("timestamp present");
-            assert!(ts > prev_ts, "Row {} timestamp {} must be > prev {}", idx, ts, prev_ts);
+            assert!(
+                ts > prev_ts,
+                "Row {} timestamp {} must be > prev {}",
+                idx,
+                ts,
+                prev_ts
+            );
             prev_ts = ts;
         }
     }
@@ -354,8 +382,12 @@ fn challenge_3_reverse_order_multi_file_merge() {
     f_nov15.flush().unwrap();
     let path_nov = f_nov15.path().to_path_buf();
 
-    let merged_3_a = MergedLogBuffer::open_multiple(&[path_nov.clone(), path_dec.clone(), path_jan.clone()]).unwrap();
-    let merged_3_b = MergedLogBuffer::open_multiple(&[path_jan.clone(), path_nov.clone(), path_dec.clone()]).unwrap();
+    let merged_3_a =
+        MergedLogBuffer::open_multiple(&[path_nov.clone(), path_dec.clone(), path_jan.clone()])
+            .unwrap();
+    let merged_3_b =
+        MergedLogBuffer::open_multiple(&[path_jan.clone(), path_nov.clone(), path_dec.clone()])
+            .unwrap();
 
     for merged in [&merged_3_a, &merged_3_b] {
         assert_eq!(merged.line_count(), 6);
@@ -435,7 +467,8 @@ fn challenge_4_complex_alternations_inside_repeats() {
     // 2. Ambiguous alternation in repeat that passes AST check: (?=(a|a)+)b
     // Must be safely bounded by FANCY_REGEX_BACKTRACK_LIMIT (4,096 steps)
     let pat_ambiguous = r"(?=(a|a)+)b";
-    let matcher = CompiledMatcher::new(pat_ambiguous, true, true).expect("should compile with backtrack limit");
+    let matcher = CompiledMatcher::new(pat_ambiguous, true, true)
+        .expect("should compile with backtrack limit");
 
     // Attack input: 10,000 'a's without 'b'
     let attack_str = "a".repeat(10_000);

@@ -1,7 +1,7 @@
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
 use gpui::*;
 use loganalysis_core::*;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use super::LogAnalysisWorkspace;
 
@@ -32,8 +32,16 @@ impl LogAnalysisWorkspace {
             }
             self.status_text = format!(
                 "Split View enabled ({}, {})",
-                if self.split_view.is_split_vertical { "Side-by-Side" } else { "Stacked" },
-                if self.split_view.is_scroll_synced { "🔗 Synced" } else { "Unlinked" }
+                if self.split_view.is_split_vertical {
+                    "Side-by-Side"
+                } else {
+                    "Stacked"
+                },
+                if self.split_view.is_scroll_synced {
+                    "🔗 Synced"
+                } else {
+                    "Unlinked"
+                }
             )
             .into();
         } else {
@@ -54,7 +62,11 @@ impl LogAnalysisWorkspace {
         self.split_view.is_split_vertical = !self.split_view.is_split_vertical;
         self.status_text = format!(
             "Split View orientation: {}",
-            if self.split_view.is_split_vertical { "Vertical (Side-by-Side)" } else { "Horizontal (Stacked)" }
+            if self.split_view.is_split_vertical {
+                "Vertical (Side-by-Side)"
+            } else {
+                "Horizontal (Stacked)"
+            }
         )
         .into();
         cx.notify();
@@ -65,7 +77,11 @@ impl LogAnalysisWorkspace {
         self.split_view.is_scroll_synced = !self.split_view.is_scroll_synced;
         self.status_text = format!(
             "Timestamp Sync: {}",
-            if self.split_view.is_scroll_synced { "🔗 Synced (Lockstep active)" } else { "Unlinked (Independent scrolling)" }
+            if self.split_view.is_scroll_synced {
+                "🔗 Synced (Lockstep active)"
+            } else {
+                "Unlinked (Independent scrolling)"
+            }
         )
         .into();
         cx.notify();
@@ -82,8 +98,7 @@ impl LogAnalysisWorkspace {
             let bg_executor = cx.background_executor().clone();
             let mut async_cx = cx.clone();
             async move {
-                let dialog =
-                    crate::dialogs::resolve_dialog_for_display(dialog, &bg_executor).await;
+                let dialog = crate::dialogs::resolve_dialog_for_display(dialog, &bg_executor).await;
 
                 let file = dialog.pick_file().await;
                 if let Some(handle) = file {
@@ -157,7 +172,8 @@ impl LogAnalysisWorkspace {
                             workspace.reapply_secondary_filters(cx);
                         }
                         Err(e) => {
-                            workspace.status_text = format!("Failed to open secondary file: {}", e).into();
+                            workspace.status_text =
+                                format!("Failed to open secondary file: {}", e).into();
                             cx.notify();
                         }
                     }
@@ -172,6 +188,9 @@ impl LogAnalysisWorkspace {
         let Some(source) = self.split_view.secondary_log_source.clone() else {
             return;
         };
+        if self.handle_truncated_source_if_detected(&source, true, cx) {
+            return;
+        }
 
         let active_filters = self.collect_active_flat_filters();
 
@@ -202,9 +221,7 @@ impl LogAnalysisWorkspace {
 
                 if let Some(res) = result {
                     let _ = this.update(&mut async_cx, |workspace, cx| {
-                        if workspace
-                            .secondary_filter_cancel_gen
-                            .load(Ordering::SeqCst)
+                        if workspace.secondary_filter_cancel_gen.load(Ordering::SeqCst)
                             == generation
                         {
                             workspace.split_view.secondary_filter_result = Some(Arc::new(res));
@@ -225,6 +242,16 @@ impl LogAnalysisWorkspace {
 
     /// Synchronizes secondary scroll position to match the timestamp of `primary_source_idx`
     pub fn sync_scroll_to_secondary(&mut self, primary_source_idx: usize, cx: &mut Context<Self>) {
+        if let Some(primary) = self.log_source.clone() {
+            if self.handle_truncated_source_if_detected(&primary, false, cx) {
+                return;
+            }
+        }
+        if let Some(secondary) = self.split_view.secondary_log_source.clone() {
+            if self.handle_truncated_source_if_detected(&secondary, true, cx) {
+                return;
+            }
+        }
         if sync_pane_to_timestamp(
             self.log_source.as_ref(),
             primary_source_idx,
@@ -239,6 +266,16 @@ impl LogAnalysisWorkspace {
 
     /// Synchronizes primary scroll position to match the timestamp of `secondary_source_idx`
     pub fn sync_scroll_to_primary(&mut self, secondary_source_idx: usize, cx: &mut Context<Self>) {
+        if let Some(primary) = self.log_source.clone() {
+            if self.handle_truncated_source_if_detected(&primary, false, cx) {
+                return;
+            }
+        }
+        if let Some(secondary) = self.split_view.secondary_log_source.clone() {
+            if self.handle_truncated_source_if_detected(&secondary, true, cx) {
+                return;
+            }
+        }
         if sync_pane_to_timestamp(
             self.split_view.secondary_log_source.as_ref(),
             secondary_source_idx,
@@ -275,9 +312,10 @@ fn sync_pane_to_timestamp(
         return false;
     };
 
-    let Some(target_source_idx) =
-        crate::selection::resolve_selected_source_idx(&to_res.visible_indices, Some(target_vis_idx))
-    else {
+    let Some(target_source_idx) = crate::selection::resolve_selected_source_idx(
+        &to_res.visible_indices,
+        Some(target_vis_idx),
+    ) else {
         return false;
     };
 

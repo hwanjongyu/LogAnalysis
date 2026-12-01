@@ -1,10 +1,10 @@
+use crossbeam_channel::{SendTimeoutError, Sender};
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use crossbeam_channel::{SendTimeoutError, Sender};
 
 use super::device::is_valid_device_serial;
 use crate::error::AdbError;
@@ -379,7 +379,10 @@ mod tests {
         let (guard, timeout) = cvar
             .wait_timeout_while(guard, Duration::from_secs(2), |ready| !*ready)
             .unwrap();
-        assert!(*guard && !timeout.timed_out(), "Timed out waiting for signaling reader");
+        assert!(
+            *guard && !timeout.timed_out(),
+            "Timed out waiting for signaling reader"
+        );
     }
 
     #[test]
@@ -441,7 +444,10 @@ mod tests {
         });
 
         wait_until_ready(&signal);
-        assert!(rx.is_full(), "Channel must be saturated once second read starts");
+        assert!(
+            rx.is_full(),
+            "Channel must be saturated once second read starts"
+        );
 
         // Signal stop flag
         let start = Instant::now();
@@ -938,10 +944,15 @@ mod tests {
         let gate = (Mutex::new(()), Condvar::new());
         let g = gate.0.lock().unwrap();
         let _ = gate.1.wait_timeout(g, Duration::from_millis(45)).unwrap();
-        assert!(!worker.is_finished(), "Worker must keep retrying saturated EOF flush");
+        assert!(
+            !worker.is_finished(),
+            "Worker must keep retrying saturated EOF flush"
+        );
 
         let batch1 = rx.recv_timeout(Duration::from_secs(1)).expect("batch 1");
-        let batch2 = rx.recv_timeout(Duration::from_secs(1)).expect("EOF batch 2");
+        let batch2 = rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("EOF batch 2");
         assert_eq!(batch1, vec!["A".repeat(65_535)]);
         assert_eq!(batch2, vec!["\u{FFFD}"]);
         worker.join().expect("worker should exit cleanly");

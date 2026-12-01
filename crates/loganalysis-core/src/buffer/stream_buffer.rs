@@ -4,9 +4,7 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use super::timestamp::{
-    extract_timestamp_with_kind, normalize_month_day_rollover, TimestampKind,
-};
+use super::timestamp::{extract_timestamp_with_kind, normalize_month_day_rollover, TimestampKind};
 use super::{trim_line_end, LogSource};
 use crate::constants::{MAX_MONITOR_LINES, MONITOR_TRIM_BATCH};
 
@@ -271,7 +269,9 @@ impl LogSource for StreamLogBuffer {
 
     #[inline]
     fn get_timestamp_micros(&self, idx: usize) -> Option<i64> {
-        let parsed = self.get_raw_line(idx).and_then(extract_timestamp_with_kind)?;
+        let parsed = self
+            .get_raw_line(idx)
+            .and_then(extract_timestamp_with_kind)?;
         let ts = parsed.timestamp.total_micros;
         if parsed.kind == TimestampKind::MonthDayTime {
             if let Some(anchor) = self.first_month_day_ts {
@@ -419,7 +419,10 @@ mod tests {
         assert_eq!(buf.max_line_len(), 40);
         assert_eq!(buf.longest_line_text(), &"Y".repeat(40));
         assert_eq!(buf.get_line(0).as_deref(), Some("line-2105"));
-        assert_eq!(buf.get_line(2500 - 2105).as_deref(), Some("Y".repeat(40).as_str()));
+        assert_eq!(
+            buf.get_line(2500 - 2105).as_deref(),
+            Some("Y".repeat(40).as_str())
+        );
 
         buf.clear();
         assert!(buf.is_empty());

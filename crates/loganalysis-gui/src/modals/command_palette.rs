@@ -556,11 +556,9 @@ pub fn render_command_palette(
                         } else if event.keystroke.key == "up" {
                             let query = this.palette_input.read(cx).text().to_string();
                             let matches_len = this.get_filtered_palette_commands(&query).len();
-                            if let Some(next) = step_list_selection(
-                                this.palette_selected_index,
-                                matches_len,
-                                false,
-                            ) {
+                            if let Some(next) =
+                                step_list_selection(this.palette_selected_index, matches_len, false)
+                            {
                                 this.palette_selected_index = next;
                                 this.palette_scroll_handle.scroll_to_item(next);
                                 cx.notify();

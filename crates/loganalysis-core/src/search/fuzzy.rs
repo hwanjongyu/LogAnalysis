@@ -62,13 +62,17 @@ pub fn fuzzy_match_detailed(query: &str, target: &str) -> Option<FuzzyMatchResul
             // Word boundary bonus
             if t_idx > 0 {
                 let prev_c = t_chars[t_idx - 1];
-                if prev_c == ' ' || prev_c == ':' || prev_c == '/' || prev_c == '-' || prev_c == '_' {
+                if prev_c == ' ' || prev_c == ':' || prev_c == '/' || prev_c == '-' || prev_c == '_'
+                {
                     score = score.saturating_add(35);
                 }
             }
 
             // CamelCase transition bonus
-            if t_idx > 0 && orig_t_chars[t_idx].is_uppercase() && orig_t_chars[t_idx - 1].is_lowercase() {
+            if t_idx > 0
+                && orig_t_chars[t_idx].is_uppercase()
+                && orig_t_chars[t_idx - 1].is_lowercase()
+            {
                 score = score.saturating_add(25);
             }
 
@@ -80,7 +84,10 @@ pub fn fuzzy_match_detailed(query: &str, target: &str) -> Option<FuzzyMatchResul
 
     if q_idx == q_chars.len() {
         // Penalty for excessive length disparity
-        let length_penalty = t_chars.len().saturating_sub(q_chars.len()).min(i32::MAX as usize) as i32;
+        let length_penalty = t_chars
+            .len()
+            .saturating_sub(q_chars.len())
+            .min(i32::MAX as usize) as i32;
         Some(FuzzyMatchResult {
             score: score.saturating_sub(length_penalty),
             matched_indices,
@@ -130,7 +137,10 @@ mod tests {
         // Must NOT panic on out-of-bounds indexing in orig_t_chars
         let target = "İtemList";
         let res = fuzzy_match_detailed("item", target);
-        assert!(res.is_some(), "Should match lowercased query against Turkish İ");
+        assert!(
+            res.is_some(),
+            "Should match lowercased query against Turkish İ"
+        );
         let r = res.unwrap();
         assert_eq!(r.matched_indices, vec![0, 1, 2, 3]);
 

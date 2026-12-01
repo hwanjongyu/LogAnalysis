@@ -1,20 +1,167 @@
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
-use std::time::Duration;
 use crossbeam_channel::{bounded, TryRecvError};
 use gpui::*;
 use loganalysis_core::*;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
 
 use super::LogAnalysisWorkspace;
+
+pub(crate) const ANALYTICS_PAGE_SIZE: usize = 1024;
+
+/// Copy-on-Write paged mirror of filtered rows storing `(abs_source_idx, style)` in
+/// `1024`-entry `Arc` pages so streaming analytics snapshots avoid multi-MB UI-thread clones.
+#[derive(Clone, Default)]
+pub(crate) struct PagedAnalyticsRows {
+    pages: Vec<Arc<Vec<(usize, ResolvedStyle)>>>,
+    len: usize,
+}
+
+impl PagedAnalyticsRows {
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn rebuild_from_filter_result(res: &FilterResult, total_trimmed: usize) -> Self {
+        let mut pages = Vec::with_capacity(res.visible_indices.len().div_ceil(ANALYTICS_PAGE_SIZE));
+        let mut current: Vec<(usize, ResolvedStyle)> =
+            Vec::with_capacity(ANALYTICS_PAGE_SIZE.min(res.visible_indices.len()));
+        for (&idx, &style) in res.visible_indices.iter().zip(res.visible_styles.iter()) {
+            current.push((total_trimmed.saturating_add(idx), style));
+            if current.len() == ANALYTICS_PAGE_SIZE {
+                pages.push(Arc::new(std::mem::replace(
+                    &mut current,
+                    Vec::with_capacity(ANALYTICS_PAGE_SIZE),
+                )));
+            }
+        }
+        if !current.is_empty() {
+            pages.push(Arc::new(current));
+        }
+        Self {
+            pages,
+            len: res.visible_indices.len(),
+        }
+    }
+
+    /// Drops leading entries whose absolute source index is `< new_total_trimmed` while keeping
+    /// all surviving trailing `Arc` pages shared untouched.
+    pub(crate) fn trim_before(&mut self, new_total_trimmed: usize) {
+        if new_total_trimmed == 0 || self.pages.is_empty() {
+            return;
+        }
+        let mut dropped_full_pages = 0usize;
+        for page in &self.pages {
+            if page
+                .last()
+                .is_some_and(|&(abs_idx, _)| abs_idx < new_total_trimmed)
+            {
+                self.len = self.len.saturating_sub(page.len());
+                dropped_full_pages += 1;
+            } else {
+                break;
+            }
+        }
+        if dropped_full_pages > 0 {
+            self.pages.drain(..dropped_full_pages);
+        }
+        if let Some(first_page) = self.pages.first_mut() {
+            if first_page
+                .first()
+                .is_some_and(|&(abs_idx, _)| abs_idx < new_total_trimmed)
+            {
+                let split = first_page.partition_point(|&(abs_idx, _)| abs_idx < new_total_trimmed);
+                if split > 0 {
+                    Arc::make_mut(first_page).drain(..split);
+                    self.len = self.len.saturating_sub(split);
+                }
+            }
+        }
+    }
+
+    /// Appends newly visible rows `res.visible_indices[prev_visible_len..]` into the tail page.
+    pub(crate) fn append_batch(
+        &mut self,
+        res: &FilterResult,
+        prev_visible_len: usize,
+        total_trimmed: usize,
+    ) {
+        let end = res.visible_indices.len().min(res.visible_styles.len());
+        if prev_visible_len >= end {
+            return;
+        }
+        for (&idx, &style) in res.visible_indices[prev_visible_len..end]
+            .iter()
+            .zip(res.visible_styles[prev_visible_len..end].iter())
+        {
+            let entry = (total_trimmed.saturating_add(idx), style);
+            if self
+                .pages
+                .last()
+                .is_some_and(|last| last.len() < ANALYTICS_PAGE_SIZE)
+            {
+                let last_arc = self.pages.last_mut().expect("tail page exists");
+                Arc::make_mut(last_arc).push(entry);
+            } else {
+                let mut page = Vec::with_capacity(ANALYTICS_PAGE_SIZE);
+                page.push(entry);
+                self.pages.push(Arc::new(page));
+            }
+            self.len += 1;
+        }
+    }
+
+    /// Converts absolute indices back to local source indices off the UI thread.
+    pub(crate) fn materialize_local(
+        &self,
+        snapshot_total_trimmed: usize,
+    ) -> (Vec<usize>, Vec<ResolvedStyle>) {
+        let mut indices = Vec::with_capacity(self.len);
+        let mut styles = Vec::with_capacity(self.len);
+        for page in &self.pages {
+            for &(abs_idx, style) in page.iter() {
+                indices.push(abs_idx.saturating_sub(snapshot_total_trimmed));
+                styles.push(style);
+            }
+        }
+        (indices, styles)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum SnapshotPayload {
+    SharedResult(Arc<FilterResult>),
+    Paged {
+        rows: PagedAnalyticsRows,
+        snapshot_total_trimmed: usize,
+    },
+}
 
 #[derive(Clone)]
 pub(crate) struct StreamAnalyticsJob {
     src: Arc<ActiveLogSource>,
-    visible_indices: Vec<usize>,
-    visible_styles: Vec<ResolvedStyle>,
+    payload: SnapshotPayload,
     include_timeline: bool,
     analytics_gen: u64,
     source_gen: u64,
+}
+
+/// Returns `true` when an analytics computation is needed for `(revision, include_timeline)`.
+#[inline]
+pub(crate) fn should_schedule_stream_analytics(
+    last_snapshot: Option<(u64, bool)>,
+    current_key: (u64, bool),
+) -> bool {
+    last_snapshot != Some(current_key)
+}
+
+/// Computes the exact newly visible filtered line delta when resuming from a paused ADB stream.
+#[inline]
+pub(crate) fn compute_resume_unseen_delta(
+    pre_reconcile_visible_len: usize,
+    baseline_visible: usize,
+) -> usize {
+    pre_reconcile_visible_len.saturating_sub(baseline_visible)
 }
 
 /// Returns `true` when an async analytics computation matches the active log source and generation.
@@ -38,20 +185,35 @@ async fn compute_and_apply_stream_analytics(
     job: StreamAnalyticsJob,
 ) {
     let src_for_compute = job.src;
-    let indices = job.visible_indices;
-    let styles = job.visible_styles;
+    let payload = job.payload;
     let include_timeline = job.include_timeline;
     let analytics_gen = job.analytics_gen;
     let source_gen = job.source_gen;
 
     let (heatmap, timeline) = bg_executor
         .spawn(async move {
-            let hm = Arc::new(HeatmapData::compute(&*src_for_compute, &indices, &styles, 200));
+            let owned_vectors;
+            let (indices_slice, styles_slice): (&[usize], &[ResolvedStyle]) = match &payload {
+                SnapshotPayload::SharedResult(res) => (&res.visible_indices, &res.visible_styles),
+                SnapshotPayload::Paged {
+                    rows,
+                    snapshot_total_trimmed,
+                } => {
+                    owned_vectors = rows.materialize_local(*snapshot_total_trimmed);
+                    (&owned_vectors.0, &owned_vectors.1)
+                }
+            };
+            let hm = Arc::new(HeatmapData::compute(
+                &*src_for_compute,
+                indices_slice,
+                styles_slice,
+                200,
+            ));
             let tl = if include_timeline {
                 Some(Arc::new(EpsTimelineData::compute(
                     &*src_for_compute,
-                    &indices,
-                    &styles,
+                    indices_slice,
+                    styles_slice,
                     80,
                 )))
             } else {
@@ -128,7 +290,9 @@ impl LogAnalysisWorkspace {
 
             async move {
                 let res = bg_executor
-                    .spawn(async move { loganalysis_core::scan_adb_device_details(Duration::from_secs(2)) })
+                    .spawn(async move {
+                        loganalysis_core::scan_adb_device_details(Duration::from_secs(2))
+                    })
                     .await;
 
                 let _ = this.update(&mut async_cx, |workspace, cx| {
@@ -269,8 +433,9 @@ impl LogAnalysisWorkspace {
                             }
 
                             if !batch.is_empty() {
-                                let should_compute_analytics =
-                                    last_analytics_compute.elapsed() >= STREAMING_ANALYTICS_THROTTLE || is_disconnected;
+                                let should_compute_analytics = last_analytics_compute.elapsed()
+                                    >= STREAMING_ANALYTICS_THROTTLE
+                                    || is_disconnected;
 
                                 let (should_continue, tr, analytics_job) = this
                                     .update(&mut async_cx, |workspace, cx| {
@@ -288,10 +453,16 @@ impl LogAnalysisWorkspace {
                                             workspace.adb.paused_line_count += chunk_len;
                                             workspace.adb.paused_buffer.push_back(batch);
 
-                                            while workspace.adb.paused_line_count > loganalysis_core::MAX_MONITOR_LINES {
-                                                if let Some(front) = workspace.adb.paused_buffer.pop_front() {
-                                                    workspace.adb.paused_line_count =
-                                                        workspace.adb.paused_line_count.saturating_sub(front.len());
+                                            while workspace.adb.paused_line_count
+                                                > loganalysis_core::MAX_MONITOR_LINES
+                                            {
+                                                if let Some(front) =
+                                                    workspace.adb.paused_buffer.pop_front()
+                                                {
+                                                    workspace.adb.paused_line_count = workspace
+                                                        .adb
+                                                        .paused_line_count
+                                                        .saturating_sub(front.len());
                                                 } else {
                                                     break;
                                                 }
@@ -305,20 +476,30 @@ impl LogAnalysisWorkspace {
                                             let mut dropped_visible = 0usize;
                                             let (new_total_len, new_lines_range, trimmed) = {
                                                 // Zero-copy in-place mutation when unique; fallback to clone only if filter task holds Arc
-                                                let (len, tr) = if let Some(active_src) = Arc::get_mut(src) {
-                                                    if let ActiveLogSource::Stream(ref mut stream) = active_src {
+                                                let (len, tr) = if let Some(active_src) =
+                                                    Arc::get_mut(src)
+                                                {
+                                                    if let ActiveLogSource::Stream(ref mut stream) =
+                                                        active_src
+                                                    {
                                                         stream.append_chunk(batch);
-                                                        let tr = stream.trim_if_needed().unwrap_or(0);
+                                                        let tr =
+                                                            stream.trim_if_needed().unwrap_or(0);
                                                         (stream.line_count(), tr)
                                                     } else {
                                                         (0, 0)
                                                     }
-                                                } else if let ActiveLogSource::Stream(ref stream) = **src {
+                                                } else if let ActiveLogSource::Stream(ref stream) =
+                                                    **src
+                                                {
                                                     let mut new_stream = stream.clone();
                                                     new_stream.append_chunk(batch);
-                                                    let tr = new_stream.trim_if_needed().unwrap_or(0);
+                                                    let tr =
+                                                        new_stream.trim_if_needed().unwrap_or(0);
                                                     let len = new_stream.line_count();
-                                                    *src = Arc::new(ActiveLogSource::Stream(new_stream));
+                                                    *src = Arc::new(ActiveLogSource::Stream(
+                                                        new_stream,
+                                                    ));
                                                     (len, tr)
                                                 } else {
                                                     (0, 0)
@@ -343,16 +524,21 @@ impl LogAnalysisWorkspace {
                                                 if workspace.filter_result.is_none()
                                                     || workspace.selection.selected_row.is_none()
                                                 {
-                                                    workspace.reset_line_detail_scroll_if_line_changed();
+                                                    workspace
+                                                        .reset_line_detail_scroll_if_line_changed();
                                                 }
-                                                workspace.adjust_primary_scroll_on_trim(dropped_visible);
+                                                workspace
+                                                    .adjust_primary_scroll_on_trim(dropped_visible);
                                             }
 
                                             // Incremental filtering: evaluate only newly arrived lines without full buffer Rayon pass
                                             let compiled = workspace.ensure_cached_stream_filters();
                                             let mut has_filter_result = false;
                                             let mut visible_count = 0usize;
-                                            if let (Some(filter_res), Some(src_ref)) = (&mut workspace.filter_result, &workspace.log_source) {
+                                            if let (Some(filter_res), Some(src_ref)) = (
+                                                &mut workspace.filter_result,
+                                                &workspace.log_source,
+                                            ) {
                                                 has_filter_result = true;
                                                 let show_only = workspace.show_only_filtered;
                                                 let res_mut = Arc::make_mut(filter_res);
@@ -366,21 +552,45 @@ impl LogAnalysisWorkspace {
 
                                                 visible_count = res_mut.visible_indices.len();
                                                 let total_matched = res_mut.total_matched_lines;
+                                                let current_total_trimmed = src_ref.total_trimmed();
+                                                workspace.filter_result_revision =
+                                                    workspace.filter_result_revision.wrapping_add(1);
+                                                if let Some(mirror) =
+                                                    workspace.analytics_rows_mirror.as_mut()
+                                                {
+                                                    if trimmed > 0 {
+                                                        mirror.trim_before(current_total_trimmed);
+                                                    }
+                                                    let prev_mirror_len = mirror.len();
+                                                    mirror.append_batch(
+                                                        res_mut,
+                                                        prev_mirror_len,
+                                                        current_total_trimmed,
+                                                    );
+                                                } else {
+                                                    workspace.analytics_rows_mirror = Some(
+                                                        PagedAnalyticsRows::rebuild_from_filter_result(
+                                                            res_mut,
+                                                            current_total_trimmed,
+                                                        ),
+                                                    );
+                                                }
 
                                                 workspace.status_text = format!(
                                                     "Visible: {} / {} lines ({} matched)",
-                                                    visible_count,
-                                                    new_total_len,
-                                                    total_matched
-                                                ).into();
+                                                    visible_count, new_total_len, total_matched
+                                                )
+                                                .into();
                                             }
                                             if trimmed > 0 && has_filter_result {
-                                                workspace.reset_line_detail_scroll_if_line_changed();
+                                                workspace
+                                                    .reset_line_detail_scroll_if_line_changed();
                                             }
                                             if has_filter_result {
                                                 // Offload heavy Rayon HeatmapData & EpsTimelineData computation to background executor
                                                 if should_compute_analytics {
-                                                    analytics_job = workspace.prepare_stream_analytics_job();
+                                                    analytics_job =
+                                                        workspace.prepare_stream_analytics_job();
                                                 }
                                             } else {
                                                 // Initial pass if filter_result was not yet computed
@@ -407,7 +617,9 @@ impl LogAnalysisWorkspace {
                                                 workspace.adb.clear_unseen_live_lines();
                                                 workspace.scroll_primary_to_latest_bottom();
                                             } else {
-                                                workspace.adb.record_unseen_live_lines(newly_visible);
+                                                workspace
+                                                    .adb
+                                                    .record_unseen_live_lines(newly_visible);
                                             }
                                         }
 
@@ -416,7 +628,8 @@ impl LogAnalysisWorkspace {
                                             workspace.adb.is_paused = false;
                                             workspace.adb.clear_paused_buffer();
                                             workspace.adb.clear_unseen_live_lines();
-                                            workspace.status_text = "ADB stream disconnected".into();
+                                            workspace.status_text =
+                                                "ADB stream disconnected".into();
                                         }
 
                                         cx.notify();
@@ -441,7 +654,9 @@ impl LogAnalysisWorkspace {
 
                                 if tr > 0 {
                                     accumulated_trimmed += tr;
-                                    if accumulated_trimmed >= 10_000 || last_reapply.elapsed() >= Duration::from_secs(5) {
+                                    if accumulated_trimmed >= 10_000
+                                        || last_reapply.elapsed() >= Duration::from_secs(5)
+                                    {
                                         pending_filter_reapply = true;
                                     }
                                 }
@@ -451,25 +666,27 @@ impl LogAnalysisWorkspace {
                                 }
                             } else if is_disconnected {
                                 // Subprocess closed pipe: cleanly exit streaming state and terminate async loop
-                                let analytics_job = this.update(&mut async_cx, |workspace, cx| {
-                                    if workspace.primary_source_gen != stream_gen
-                                        || !workspace.adb.is_streaming
-                                    {
-                                        return None;
-                                    }
-                                    workspace.adb.is_streaming = false;
-                                    workspace.adb.is_paused = false;
-                                    workspace.adb.clear_paused_buffer();
-                                    workspace.adb.clear_unseen_live_lines();
-                                    workspace.status_text = "ADB stream disconnected".into();
-                                    cx.notify();
+                                let analytics_job = this
+                                    .update(&mut async_cx, |workspace, cx| {
+                                        if workspace.primary_source_gen != stream_gen
+                                            || !workspace.adb.is_streaming
+                                        {
+                                            return None;
+                                        }
+                                        workspace.adb.is_streaming = false;
+                                        workspace.adb.is_paused = false;
+                                        workspace.adb.clear_paused_buffer();
+                                        workspace.adb.clear_unseen_live_lines();
+                                        workspace.status_text = "ADB stream disconnected".into();
+                                        cx.notify();
 
-                                    if pending_analytics_compute {
-                                        workspace.prepare_stream_analytics_job()
-                                    } else {
-                                        None
-                                    }
-                                }).unwrap_or(None);
+                                        if pending_analytics_compute {
+                                            workspace.prepare_stream_analytics_job()
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .unwrap_or(None);
 
                                 if let Some(job) = analytics_job {
                                     compute_and_apply_stream_analytics(
@@ -483,7 +700,9 @@ impl LogAnalysisWorkspace {
                                 break;
                             } else {
                                 // Flush any pending throttled filter reapply when channel is empty
-                                if pending_filter_reapply && last_reapply.elapsed() >= Duration::from_millis(60) {
+                                if pending_filter_reapply
+                                    && last_reapply.elapsed() >= Duration::from_millis(60)
+                                {
                                     let _ = this.update(&mut async_cx, |workspace, cx| {
                                         if workspace.primary_source_gen == stream_gen
                                             && workspace.adb.is_streaming
@@ -498,15 +717,17 @@ impl LogAnalysisWorkspace {
                                     pending_analytics_compute = false;
                                 } else if pending_analytics_compute {
                                     // Flush pending throttled heatmap/timeline compute asynchronously when channel is idle or paused
-                                    let analytics_job = this.update(&mut async_cx, |workspace, _cx| {
-                                        if workspace.primary_source_gen == stream_gen
-                                            && workspace.adb.is_streaming
-                                        {
-                                            workspace.prepare_stream_analytics_job()
-                                        } else {
-                                            None
-                                        }
-                                    }).unwrap_or(None);
+                                    let analytics_job = this
+                                        .update(&mut async_cx, |workspace, _cx| {
+                                            if workspace.primary_source_gen == stream_gen
+                                                && workspace.adb.is_streaming
+                                            {
+                                                workspace.prepare_stream_analytics_job()
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .unwrap_or(None);
 
                                     if let Some(job) = analytics_job {
                                         compute_and_apply_stream_analytics(
@@ -547,15 +768,36 @@ impl LogAnalysisWorkspace {
     }
 
     /// Prepares a generation-stamped analytics computation snapshot if both a log source and filter result exist.
-    pub(crate) fn prepare_stream_analytics_job(&self) -> Option<StreamAnalyticsJob> {
+    pub(crate) fn prepare_stream_analytics_job(&mut self) -> Option<StreamAnalyticsJob> {
         let (Some(filter_res), Some(src_ref)) = (&self.filter_result, &self.log_source) else {
             return None;
         };
+        if src_ref.is_truncated_on_disk() {
+            return None;
+        }
+        let snapshot_key = (self.filter_result_revision, self.is_timeline_visible);
+        if !should_schedule_stream_analytics(self.last_analytics_snapshot, snapshot_key) {
+            return None;
+        }
+
+        let payload = if self.adb.is_streaming || matches!(&**src_ref, ActiveLogSource::Stream(_)) {
+            let snapshot_total_trimmed = src_ref.total_trimmed();
+            let rows = self.analytics_rows_mirror.get_or_insert_with(|| {
+                PagedAnalyticsRows::rebuild_from_filter_result(filter_res, snapshot_total_trimmed)
+            });
+            SnapshotPayload::Paged {
+                rows: rows.clone(),
+                snapshot_total_trimmed,
+            }
+        } else {
+            SnapshotPayload::SharedResult(Arc::clone(filter_res))
+        };
+
+        self.last_analytics_snapshot = Some(snapshot_key);
         let analytics_gen = self.analytics_cancel_gen.fetch_add(1, Ordering::SeqCst) + 1;
         Some(StreamAnalyticsJob {
             src: Arc::clone(src_ref),
-            visible_indices: filter_res.visible_indices.clone(),
-            visible_styles: filter_res.visible_styles.clone(),
+            payload,
             include_timeline: self.is_timeline_visible,
             analytics_gen,
             source_gen: self.primary_source_gen,
@@ -592,7 +834,10 @@ impl LogAnalysisWorkspace {
             self.adb.is_paused = !self.adb.is_paused;
             if !self.adb.is_paused {
                 // Flush buffered chunks
-                let flushed_lines = self.adb.paused_line_count;
+                let prev_visible_len = self
+                    .filter_result
+                    .as_ref()
+                    .map_or(0, |r| r.visible_indices.len());
                 let buffered = std::mem::take(&mut self.adb.paused_buffer);
                 self.adb.paused_line_count = 0;
                 if !buffered.is_empty() {
@@ -617,28 +862,28 @@ impl LogAnalysisWorkspace {
                         } else {
                             0
                         };
-                        if trimmed > 0 {
+                        let dropped_visible = if trimmed > 0 {
                             self.search_ctrl.abort_ongoing_searches();
-                            let dropped_visible = self
-                                .filter_result
-                                .as_ref()
-                                .map_or(0, |res| {
-                                    res.visible_indices
-                                        .partition_point(|&idx| idx < trimmed)
-                                });
+                            let dropped = self.filter_result.as_ref().map_or(0, |res| {
+                                res.visible_indices.partition_point(|&idx| idx < trimmed)
+                            });
                             self.bookmarks.shift_on_trim(trimmed);
-                            self.selection.shift_on_trim(dropped_visible, trimmed);
+                            self.selection.shift_on_trim(dropped, trimmed);
                             if self.selection.selected_row.is_none() {
                                 self.reset_line_detail_scroll_if_line_changed();
                             }
-                            self.adjust_primary_scroll_on_trim(dropped_visible);
-                        }
-                        if !self.adb.auto_scroll {
-                            self.adb.record_unseen_live_lines(flushed_lines);
+                            self.adjust_primary_scroll_on_trim(dropped);
+                            dropped
                         } else {
+                            0
+                        };
+                        let baseline_visible = prev_visible_len.saturating_sub(dropped_visible);
+                        if self.adb.auto_scroll {
                             self.adb.clear_unseen_live_lines();
+                            self.reapply_filters(cx);
+                        } else {
+                            self.reapply_filters_with_resume_baseline(Some(baseline_visible), cx);
                         }
-                        self.reapply_filters(cx);
                     }
                 } else if self.adb.auto_scroll {
                     self.adb.clear_unseen_live_lines();
@@ -656,16 +901,23 @@ impl LogAnalysisWorkspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_stream_analytics_result_current, LogAnalysisWorkspace, StreamAnalyticsJob};
+    use super::{
+        compute_resume_unseen_delta, is_stream_analytics_result_current,
+        should_schedule_stream_analytics, LogAnalysisWorkspace, PagedAnalyticsRows,
+        SnapshotPayload, StreamAnalyticsJob, ANALYTICS_PAGE_SIZE,
+    };
     use gpui::Context;
-    use loganalysis_core::{ActiveLogSource, ResolvedStyle, StreamLogBuffer};
+    use loganalysis_core::{
+        ActiveLogSource, CompiledStreamFilters, FilterResult, FilterRule, LogSource, ResolvedStyle,
+        StreamLogBuffer,
+    };
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
 
     #[test]
     fn test_stream_analytics_consolidation_contracts() {
         // Compile-time verification of consolidated analytics dispatcher & call-site methods
-        let _: fn(&LogAnalysisWorkspace) -> Option<StreamAnalyticsJob> =
+        let _: fn(&mut LogAnalysisWorkspace) -> Option<StreamAnalyticsJob> =
             LogAnalysisWorkspace::prepare_stream_analytics_job;
         let _: fn(&mut LogAnalysisWorkspace, &mut Context<LogAnalysisWorkspace>) =
             LogAnalysisWorkspace::spawn_and_apply_stream_analytics;
@@ -682,17 +934,26 @@ mod tests {
         let src_a = Arc::new(ActiveLogSource::Stream(StreamLogBuffer::default()));
 
         let gen1 = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
-        let job = StreamAnalyticsJob {
-            src: Arc::clone(&src_a),
+        let res = Arc::new(FilterResult {
             visible_indices: vec![0, 2],
             visible_styles: vec![ResolvedStyle::default(); 2],
+            ..Default::default()
+        });
+        let job = StreamAnalyticsJob {
+            src: Arc::clone(&src_a),
+            payload: SnapshotPayload::SharedResult(Arc::clone(&res)),
             include_timeline: true,
             analytics_gen: gen1,
             source_gen: 7,
         };
         assert!(job.include_timeline);
-        assert_eq!(job.visible_indices, vec![0, 2]);
-        assert_eq!(job.visible_styles.len(), 2);
+        match &job.payload {
+            SnapshotPayload::SharedResult(r) => {
+                assert_eq!(r.visible_indices, vec![0, 2]);
+                assert_eq!(r.visible_styles.len(), 2);
+            }
+            SnapshotPayload::Paged { .. } => panic!("expected SharedResult"),
+        }
         assert_eq!(job.source_gen, 7);
 
         // Matching analytics_gen & source_gen with active log source permits apply
@@ -735,5 +996,127 @@ mod tests {
         assert!(!is_stream_analytics_result_current(6, 5, 11, 11, true));
         assert!(!is_stream_analytics_result_current(5, 5, 12, 11, true));
         assert!(!is_stream_analytics_result_current(5, 5, 11, 11, false));
+    }
+
+    #[test]
+    fn test_paged_analytics_rows_append_trim_and_cow_sharing() {
+        let mut stream = StreamLogBuffer::new(7000, 600);
+        let initial_lines: Vec<String> = (0..7000)
+            .map(|i| {
+                if i % 2 == 0 {
+                    format!("01-01 00:00:00.000 1 1 E Tag: line_{i}")
+                } else {
+                    format!("01-01 00:00:00.000 1 1 I Tag: line_{i}")
+                }
+            })
+            .collect();
+        stream.append_chunk(initial_lines);
+
+        let rules = vec![FilterRule {
+            text: "E Tag:".to_string(),
+            case_sensitive: true,
+            active: true,
+            ..Default::default()
+        }];
+        let compiled = CompiledStreamFilters::new(&rules);
+        let mut filter_res = loganalysis_core::execute_filtering(&stream, &rules, true, None, 1)
+            .expect("initial filter");
+        let mut mirror = PagedAnalyticsRows::rebuild_from_filter_result(&filter_res, 0);
+        assert_eq!(mirror.len(), filter_res.visible_indices.len());
+        assert_eq!(mirror.pages.len(), 4); // 3500 entries -> 1024 + 1024 + 1024 + 428
+
+        // CoW sharing: cloning mirror shares all page Arcs.
+        let snapshot_before_append = mirror.clone();
+        assert!(Arc::ptr_eq(
+            &snapshot_before_append.pages[0],
+            &mirror.pages[0]
+        ));
+        assert!(Arc::ptr_eq(
+            &snapshot_before_append.pages[2],
+            &mirror.pages[2]
+        ));
+
+        let extra_lines: Vec<String> = (7000..10000)
+            .map(|i| {
+                if i % 2 == 0 {
+                    format!("01-01 00:00:01.000 1 1 E Tag: line_{i}")
+                } else {
+                    format!("01-01 00:00:01.000 1 1 I Tag: line_{i}")
+                }
+            })
+            .collect();
+        let prev_len = stream.line_count();
+        stream.append_chunk(extra_lines);
+        let trimmed = stream.trim_if_needed().unwrap_or(0);
+        assert_eq!(trimmed, 3000);
+        let new_total_trimmed = stream.total_trimmed();
+        let catchup_start = prev_len.saturating_sub(trimmed);
+        let src = ActiveLogSource::Stream(stream);
+        compiled.append_streaming_batch(
+            &mut filter_res,
+            &src,
+            catchup_start..src.line_count(),
+            trimmed,
+            true,
+        );
+
+        mirror.trim_before(new_total_trimmed);
+        let prev_mirror_len = mirror.len();
+        mirror.append_batch(&filter_res, prev_mirror_len, new_total_trimmed);
+
+        // Page 0 (1024 entries) was dropped and page 1 (1024 entries) was partially trimmed,
+        // so original page 2 (now at index 1) must remain CoW-shared with the pre-trim snapshot.
+        assert!(Arc::ptr_eq(
+            &snapshot_before_append.pages[2],
+            &mirror.pages[1]
+        ));
+
+        // Snapshot parity matches FilterResult::visible_indices & visible_styles exactly.
+        let (mat_indices, mat_styles) = mirror.materialize_local(new_total_trimmed);
+        assert_eq!(mat_indices, filter_res.visible_indices);
+        assert_eq!(mat_styles, filter_res.visible_styles);
+        assert_eq!(mirror.len(), filter_res.visible_indices.len());
+        assert_eq!(std::hint::black_box(ANALYTICS_PAGE_SIZE), 1024);
+
+        // Verify filter_result_revision + last_analytics_snapshot skip predicate
+        assert!(should_schedule_stream_analytics(None, (1, false)));
+        assert!(!should_schedule_stream_analytics(
+            Some((1, false)),
+            (1, false)
+        ));
+        assert!(should_schedule_stream_analytics(
+            Some((1, false)),
+            (1, true)
+        ));
+        assert!(should_schedule_stream_analytics(
+            Some((1, false)),
+            (2, false)
+        ));
+    }
+
+    #[test]
+    fn test_compute_resume_unseen_delta_and_pending_gen_lifecycle() {
+        use crate::controllers::AdbController;
+
+        // Filtered case: 1000 raw lines flushed, only 12 new visible rows above baseline 50 -> 12
+        assert_eq!(compute_resume_unseen_delta(62, 50), 12);
+        // Trimmed case where pre_reconcile_visible_len < baseline saturates safely to 0
+        assert_eq!(compute_resume_unseen_delta(40, 50), 0);
+        assert_eq!(compute_resume_unseen_delta(50, 50), 0);
+
+        let mut adb = AdbController::new();
+        adb.is_streaming = true;
+        adb.pending_resume_unseen_gen = Some(7);
+        adb.record_unseen_live_lines(5);
+
+        adb.clear_unseen_live_lines();
+        assert_eq!(adb.unseen_live_lines, 0);
+        assert_eq!(adb.pending_resume_unseen_gen, None);
+
+        adb.pending_resume_unseen_gen = Some(9);
+        adb.record_unseen_live_lines(11);
+        adb.stop_stream();
+        assert_eq!(adb.unseen_live_lines, 0);
+        assert_eq!(adb.pending_resume_unseen_gen, None);
     }
 }

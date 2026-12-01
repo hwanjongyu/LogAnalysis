@@ -154,7 +154,9 @@ pub fn render_facets_bar(
                                     div()
                                         .text_size(px(10.0))
                                         .text_color(theme.text_muted)
-                                        .child("No common Android tags identified in sample window"),
+                                        .child(
+                                            "No common Android tags identified in sample window",
+                                        ),
                                 )
                             })
                             .children(facets.iter().map(|(tag, count)| {

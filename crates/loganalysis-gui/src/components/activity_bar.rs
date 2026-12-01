@@ -37,9 +37,7 @@ fn render_activity_item(
         .items_center()
         .justify_center()
         .when(cfg.is_active, |s| {
-            s.bg(theme.bg_card)
-                .border_l_2()
-                .border_color(theme.accent)
+            s.bg(theme.bg_card).border_l_2().border_color(theme.accent)
         })
         .when(!cfg.is_active, |s| {
             s.border_l_2().border_color(rgba(0x00000000))
@@ -310,7 +308,11 @@ pub fn render_activity_bar(
         .child(render_activity_item(
             ActivityItemConfig {
                 id: "act-theme",
-                icon: if workspace.is_dark_theme { "☀️" } else { "🌙" },
+                icon: if workspace.is_dark_theme {
+                    "☀️"
+                } else {
+                    "🌙"
+                },
                 tooltip_title: "Toggle Dark / Light Theme",
                 shortcut: Some("Ctrl+U"),
                 is_active: false,

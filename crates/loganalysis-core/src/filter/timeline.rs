@@ -384,7 +384,10 @@ mod tests {
         };
         // 5000 us vs 16 buckets works; let's also test sub-microsecond via custom source below
         let tiny_data = EpsTimelineData::compute(&tiny, &[0, 1], &styles[..2], 16);
-        assert!(tiny_data.buckets.iter().all(|b| b.start_micros <= b.end_micros));
+        assert!(tiny_data
+            .buckets
+            .iter()
+            .all(|b| b.start_micros <= b.end_micros));
 
         struct NanoSpanSource;
         impl LogSource for NanoSpanSource {
@@ -400,7 +403,10 @@ mod tests {
         }
         let nano_data = EpsTimelineData::compute(&NanoSpanSource, &[0, 1], &styles[..2], 32);
         assert_eq!(nano_data.buckets.len(), 32);
-        assert!(nano_data.buckets.iter().all(|b| b.start_micros <= b.end_micros));
+        assert!(nano_data
+            .buckets
+            .iter()
+            .all(|b| b.start_micros <= b.end_micros));
     }
 
     #[test]

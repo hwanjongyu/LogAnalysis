@@ -942,8 +942,7 @@ fn render_filter_rule_slot(
                 } else {
                     DropPosition::After
                 };
-                if let Some(dest) =
-                    compute_drop_target_index(dragged.source_index, r_idx, pos, len)
+                if let Some(dest) = compute_drop_target_index(dragged.source_index, r_idx, pos, len)
                 {
                     this.reorder_filter_rule(dragged.source_index, dest, cx);
                 } else {
@@ -1030,8 +1029,7 @@ pub fn render_filter_dock(
     let is_bottom_dock = workspace.filter_panel_position == FilterPanelPosition::Bottom;
     let is_right_dock = workspace.filter_panel_position == FilterPanelPosition::Right;
     let is_compact = is_compact_filter_row(is_bottom_dock, workspace.filter_dock_width);
-    let show_edit_btn =
-        should_show_inline_edit_button(is_bottom_dock, workspace.filter_dock_width);
+    let show_edit_btn = should_show_inline_edit_button(is_bottom_dock, workspace.filter_dock_width);
     let slot_px = filter_row_slot_px(is_bottom_dock, workspace.filter_dock_width);
     let is_internal_rule_drag =
         cx.has_active_drag() && workspace.dragging_filter_rule_index.is_some();
@@ -1100,9 +1098,23 @@ pub fn render_filter_dock(
                                         FontWeight::NORMAL
                                     })
                                     .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _window, cx| {
-                                        this.select_tab(t_idx, cx);
-                                    }))
+                                    .on_click(cx.listener(
+                                        move |this, event: &ClickEvent, window, cx| {
+                                            if event.standard_click() && event.click_count() == 2 {
+                                                this.open_tab_rename_modal_for_index(t_idx, cx);
+                                                if this.is_tab_rename_modal_open {
+                                                    window.focus(
+                                                        &this
+                                                            .tab_rename_input
+                                                            .read(cx)
+                                                            .focus_handle,
+                                                    );
+                                                }
+                                            } else {
+                                                this.select_tab(t_idx, cx);
+                                            }
+                                        },
+                                    ))
                                     .child(tab.name.clone())
                             },
                         )),
@@ -1128,6 +1140,30 @@ pub fn render_filter_dock(
                                     this.add_filter_tab(cx);
                                 }))
                                 .child("+ Tab"),
+                        )
+                        .child(
+                            div()
+                                .id("btn-rename-tab")
+                                .px(px(4.0))
+                                .py(px(1.5))
+                                .rounded_sm()
+                                .bg(theme.bg_card)
+                                .hover(move |s| s.bg(theme.btn_hover))
+                                .tooltip(render_tooltip(
+                                    "Rename active filter tab (Ctrl+R)",
+                                    None,
+                                    theme,
+                                ))
+                                .text_size(px(10.0))
+                                .text_color(theme.text_muted)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.rename_current_tab(cx);
+                                    if this.is_tab_rename_modal_open {
+                                        window.focus(&this.tab_rename_input.read(cx).focus_handle);
+                                    }
+                                }))
+                                .child("✎"),
                         )
                         .child(
                             div()
@@ -1556,11 +1592,7 @@ mod tests {
     #[test]
     fn test_resolve_filter_row_style_none_and_default_colors() {
         for theme in [Theme::dark(), Theme::light()] {
-            for (bg_color, text_color) in [
-                ("None", "Default"),
-                ("", ""),
-                ("none", "None"),
-            ] {
+            for (bg_color, text_color) in [("None", "Default"), ("", ""), ("none", "None")] {
                 let rule = FilterRule {
                     text: "ActivityManager".into(),
                     bg_color: bg_color.into(),
@@ -1709,12 +1741,24 @@ mod tests {
 
     #[test]
     fn test_resolve_drop_target_at_position_and_auto_scroll() {
-        let scroll_bounds = Bounds::new(Point::new(px(10.0), px(100.0)), Size::new(px(280.0), px(200.0)));
+        let scroll_bounds = Bounds::new(
+            Point::new(px(10.0), px(100.0)),
+            Size::new(px(280.0), px(200.0)),
+        );
         let rows = [
-            Bounds::new(Point::new(px(18.0), px(108.0)), Size::new(px(254.0), px(36.0))),
-            Bounds::new(Point::new(px(18.0), px(144.0)), Size::new(px(254.0), px(36.0))),
+            Bounds::new(
+                Point::new(px(18.0), px(108.0)),
+                Size::new(px(254.0), px(36.0)),
+            ),
+            Bounds::new(
+                Point::new(px(18.0), px(144.0)),
+                Size::new(px(254.0), px(36.0)),
+            ),
         ];
-        let tail = Bounds::new(Point::new(px(18.0), px(180.0)), Size::new(px(254.0), px(120.0)));
+        let tail = Bounds::new(
+            Point::new(px(18.0), px(180.0)),
+            Size::new(px(254.0), px(120.0)),
+        );
 
         // Direct midpoint helper
         assert_eq!(
@@ -1796,8 +1840,10 @@ mod tests {
         );
 
         // Auto-scroll with minimal Bottom Dock height (e.g. 40px -> dynamic edge_zone = 10px)
-        let small_scroll_bounds =
-            Bounds::new(Point::new(px(0.0), px(100.0)), Size::new(px(300.0), px(40.0)));
+        let small_scroll_bounds = Bounds::new(
+            Point::new(px(0.0), px(100.0)),
+            Size::new(px(300.0), px(40.0)),
+        );
         let max_off = Size::new(px(0.0), px(60.0));
         // Middle of 40px viewport (y = 120) must NOT trigger edge scroll
         assert_eq!(
@@ -1948,7 +1994,10 @@ mod tests {
 
     #[test]
     fn test_resolve_drop_position_midpoint_and_edge_geometry() {
-        let row = Bounds::new(Point::new(px(18.0), px(108.0)), Size::new(px(254.0), px(36.0)));
+        let row = Bounds::new(
+            Point::new(px(18.0), px(108.0)),
+            Size::new(px(254.0), px(36.0)),
+        );
         // Exact midpoint (108 + 18 = 126) -> After; just below -> Before
         assert_eq!(
             resolve_drop_position_from_bounds(px(126.0), row),
@@ -1974,9 +2023,14 @@ mod tests {
             DropPosition::After
         );
 
-        let scroll_bounds =
-            Bounds::new(Point::new(px(0.0), px(100.0)), Size::new(px(300.0), px(400.0)));
-        let tail = Bounds::new(Point::new(px(8.0), px(200.0)), Size::new(px(284.0), px(200.0)));
+        let scroll_bounds = Bounds::new(
+            Point::new(px(0.0), px(100.0)),
+            Size::new(px(300.0), px(400.0)),
+        );
+        let tail = Bounds::new(
+            Point::new(px(8.0), px(200.0)),
+            Size::new(px(284.0), px(200.0)),
+        );
         // Empty rows must return None even when tail bounds contain the pointer
         assert_eq!(
             resolve_drop_target_at_position(
@@ -1993,7 +2047,10 @@ mod tests {
             Point::new(px(8.0), px(110.0)),
             Size::new(px(284.0), px(0.0)),
         )];
-        let zero_tail = Bounds::new(Point::new(px(8.0), px(110.0)), Size::new(px(284.0), px(0.0)));
+        let zero_tail = Bounds::new(
+            Point::new(px(8.0), px(110.0)),
+            Size::new(px(284.0), px(0.0)),
+        );
         assert_eq!(
             resolve_drop_target_at_position(
                 Point::new(px(50.0), px(110.0)),
@@ -2064,7 +2121,10 @@ mod tests {
         assert_eq!(
             compute_drag_auto_scroll_offset(
                 px(105.0),
-                Bounds::new(Point::new(px(0.0), px(100.0)), Size::new(px(300.0), px(0.0))),
+                Bounds::new(
+                    Point::new(px(0.0), px(100.0)),
+                    Size::new(px(300.0), px(0.0))
+                ),
                 Point::new(px(0.0), px(-10.0)),
                 max_off,
             ),
@@ -2209,16 +2269,22 @@ mod tests {
 
     #[test]
     fn test_normalize_slot_hit_bounds_row0_midpoint_alignment_and_horizontal_deadzone_trim() {
-        let scroll_bounds =
-            Bounds::new(Point::new(px(0.0), px(100.0)), Size::new(px(300.0), px(300.0)));
+        let scroll_bounds = Bounds::new(
+            Point::new(px(0.0), px(100.0)),
+            Size::new(px(300.0), px(300.0)),
+        );
         let scroll_offset = Point::new(px(0.0), px(-10.0));
 
         // Row 0 raw slot: pt(8.0) + row_height(30.0) + pb(3.0) = 41.0px at y=110.0
-        let raw_slot_0 =
-            Bounds::new(Point::new(px(0.0), px(110.0)), Size::new(px(300.0), px(41.0)));
+        let raw_slot_0 = Bounds::new(
+            Point::new(px(0.0), px(110.0)),
+            Size::new(px(300.0), px(41.0)),
+        );
         // Inner child filter-row in screen coords: y = (110 - 10) + 8 = 108.0, height = 30.0
-        let inner_row_0 =
-            Bounds::new(Point::new(px(8.0), px(108.0)), Size::new(px(284.0), px(30.0)));
+        let inner_row_0 = Bounds::new(
+            Point::new(px(8.0), px(108.0)),
+            Size::new(px(284.0), px(30.0)),
+        );
 
         let norm_0 = normalize_slot_hit_bounds(raw_slot_0, scroll_offset, 8.0, 5.0);
         // Screen origin.y = 110 - 10 + 5 = 105.0; height = 41 - 5 = 36.0; midpoint = 123.0
@@ -2235,14 +2301,18 @@ mod tests {
         }
 
         // Row 1 raw slot: pt(3.0) + row_height(30.0) + pb(3.0) = 36.0px at y=151.0
-        let raw_slot_1 =
-            Bounds::new(Point::new(px(0.0), px(151.0)), Size::new(px(300.0), px(36.0)));
+        let raw_slot_1 = Bounds::new(
+            Point::new(px(0.0), px(151.0)),
+            Size::new(px(300.0), px(36.0)),
+        );
         let norm_1 = normalize_slot_hit_bounds(raw_slot_1, scroll_offset, 8.0, 0.0);
         // Preserves symmetric 3px inter-row gap (105+36 = 141 == norm_1.origin.y) -> zero flicker
         assert_eq!(norm_0.bottom(), norm_1.origin.y);
 
-        let raw_tail =
-            Bounds::new(Point::new(px(0.0), px(187.0)), Size::new(px(300.0), px(123.0)));
+        let raw_tail = Bounds::new(
+            Point::new(px(0.0), px(187.0)),
+            Size::new(px(300.0), px(123.0)),
+        );
         let norm_tail = normalize_slot_hit_bounds(raw_tail, scroll_offset, 8.0, 0.0);
         assert_eq!(norm_tail.origin, Point::new(px(8.0), px(177.0)));
         assert_eq!(norm_tail.size, Size::new(px(284.0), px(123.0)));
@@ -2290,8 +2360,10 @@ mod tests {
 
     #[test]
     fn test_resolve_drag_auto_scroll_in_viewport_requires_horizontal_containment() {
-        let scroll_bounds =
-            Bounds::new(Point::new(px(0.0), px(100.0)), Size::new(px(300.0), px(200.0)));
+        let scroll_bounds = Bounds::new(
+            Point::new(px(0.0), px(100.0)),
+            Size::new(px(300.0), px(200.0)),
+        );
         let current_offset = Point::new(px(0.0), px(-30.0));
         let max_offset = Size::new(px(0.0), px(120.0));
 
@@ -2361,7 +2433,11 @@ mod tests {
         for empty_or_ws in ["", "   ", " \t\n "] {
             let matched = filter_matching_rules(&rules, empty_or_ws);
             let indices: Vec<usize> = matched.iter().map(|(i, _)| *i).collect();
-            assert_eq!(indices, vec![0, 1, 2], "query {empty_or_ws:?} must keep all rules");
+            assert_eq!(
+                indices,
+                vec![0, 1, 2],
+                "query {empty_or_ws:?} must keep all rules"
+            );
         }
 
         // Surrounding whitespace is trimmed and matched case-insensitively with original indices preserved
@@ -2398,8 +2474,10 @@ mod tests {
             }
         }
 
-        let scroll_bounds =
-            Bounds::new(Point::new(px(0.0), px(100.0)), Size::new(px(300.0), px(200.0)));
+        let scroll_bounds = Bounds::new(
+            Point::new(px(0.0), px(100.0)),
+            Size::new(px(300.0), px(200.0)),
+        );
         let scroll_offset = Point::new(px(0.0), px(-12.0));
         let slot_px = filter_row_slot_px(false, 310.0);
         let row_h = FILTER_ROW_HEIGHT_PX + FILTER_ROW_SLOT_PY_PX * 2.0;

@@ -1,8 +1,8 @@
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 use crate::buffer::LogSource;
 use crate::error::SearchError;
 use crate::filter::matcher::CompiledMatcher;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub struct SearchQuery {
@@ -132,7 +132,11 @@ mod tests {
     }
 
     impl CountingCancelSource {
-        fn new(count: usize, cancel_at_read: Option<usize>, cancel_token: Option<Arc<AtomicU64>>) -> Self {
+        fn new(
+            count: usize,
+            cancel_at_read: Option<usize>,
+            cancel_token: Option<Arc<AtomicU64>>,
+        ) -> Self {
             Self {
                 lines: vec![b"normal nonmatching log line".to_vec(); count],
                 reads: AtomicUsize::new(0),
@@ -250,10 +254,17 @@ mod tests {
         let all_match_src = VecLogSource::from_strs(&["hit_0", "hit_1", "hit_2"]);
         let all_vis = [0, 1, 2];
 
-        let oob_fwd =
-            search_in_log(&all_match_src, &all_vis, &query("hit", true), Some(8), None, 0, None)
-                .unwrap()
-                .unwrap();
+        let oob_fwd = search_in_log(
+            &all_match_src,
+            &all_vis,
+            &query("hit", true),
+            Some(8),
+            None,
+            0,
+            None,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(oob_fwd.visible_row, 1);
 
         let oob_bwd = search_in_log(

@@ -306,11 +306,17 @@ mod tests {
 
         // First bucket covers line 0 & 1 -> Contains 1 error
         assert_eq!(heatmap.buckets[0].error_count, 1);
-        assert_eq!(heatmap.buckets[0].dominant_severity(), Some(LineSeverity::Error));
+        assert_eq!(
+            heatmap.buckets[0].dominant_severity(),
+            Some(LineSeverity::Error)
+        );
 
         // Second bucket covers line 2 & 3 -> Contains 1 warning
         assert_eq!(heatmap.buckets[1].warn_count, 1);
-        assert_eq!(heatmap.buckets[1].dominant_severity(), Some(LineSeverity::Warning));
+        assert_eq!(
+            heatmap.buckets[1].dominant_severity(),
+            Some(LineSeverity::Warning)
+        );
     }
 
     #[test]
@@ -482,7 +488,10 @@ mod tests {
             is_matched: true,
         };
         assert_eq!(
-            detect_line_severity(Some(b"11-06 12:00:00.000 1 1 I Tag: matched"), &matched_gray),
+            detect_line_severity(
+                Some(b"11-06 12:00:00.000 1 1 I Tag: matched"),
+                &matched_gray
+            ),
             LineSeverity::RuleMatch
         );
 
@@ -492,7 +501,10 @@ mod tests {
             is_matched: false,
         };
         assert_eq!(
-            detect_line_severity(Some(b"11-06 12:00:00.000 1 1 I Tag: normal"), &unmatched_gray),
+            detect_line_severity(
+                Some(b"11-06 12:00:00.000 1 1 I Tag: normal"),
+                &unmatched_gray
+            ),
             LineSeverity::Normal
         );
 
@@ -547,29 +559,53 @@ mod tests {
         let error_bg_names = ["Red", "DarkRed", "DarkRose", "Salmon", "Coral"];
         for name in error_bg_names {
             let hex = parse_color_spec(name, true).expect(name);
-            assert!(is_error_color(hex), "BG {name} (0x{hex:06X}) must classify as Error");
-            assert!(!is_warn_color(hex), "BG {name} (0x{hex:06X}) must not classify as Warning");
+            assert!(
+                is_error_color(hex),
+                "BG {name} (0x{hex:06X}) must classify as Error"
+            );
+            assert!(
+                !is_warn_color(hex),
+                "BG {name} (0x{hex:06X}) must not classify as Warning"
+            );
         }
 
         let error_fg_names = ["Red", "DarkRed", "Crimson", "CoralRed", "Rose"];
         for name in error_fg_names {
             let hex = parse_color_spec(name, false).expect(name);
-            assert!(is_error_color(hex), "FG {name} (0x{hex:06X}) must classify as Error");
-            assert!(!is_warn_color(hex), "FG {name} (0x{hex:06X}) must not classify as Warning");
+            assert!(
+                is_error_color(hex),
+                "FG {name} (0x{hex:06X}) must classify as Error"
+            );
+            assert!(
+                !is_warn_color(hex),
+                "FG {name} (0x{hex:06X}) must not classify as Warning"
+            );
         }
 
         let warn_bg_names = ["Orange", "DarkOrange", "DarkAmber", "Gold", "Yellow"];
         for name in warn_bg_names {
             let hex = parse_color_spec(name, true).expect(name);
-            assert!(is_warn_color(hex), "BG {name} (0x{hex:06X}) must classify as Warning");
-            assert!(!is_error_color(hex), "BG {name} (0x{hex:06X}) must not classify as Error");
+            assert!(
+                is_warn_color(hex),
+                "BG {name} (0x{hex:06X}) must classify as Warning"
+            );
+            assert!(
+                !is_error_color(hex),
+                "BG {name} (0x{hex:06X}) must not classify as Error"
+            );
         }
 
         let warn_fg_names = ["DeepAmber", "Orange", "DarkOrange", "Amber", "WarmAmber"];
         for name in warn_fg_names {
             let hex = parse_color_spec(name, false).expect(name);
-            assert!(is_warn_color(hex), "FG {name} (0x{hex:06X}) must classify as Warning");
-            assert!(!is_error_color(hex), "FG {name} (0x{hex:06X}) must not classify as Error");
+            assert!(
+                is_warn_color(hex),
+                "FG {name} (0x{hex:06X}) must classify as Warning"
+            );
+            assert!(
+                !is_error_color(hex),
+                "FG {name} (0x{hex:06X}) must not classify as Error"
+            );
         }
 
         // Error > Warning precedence across bg_hex and fg_hex
@@ -579,7 +615,10 @@ mod tests {
             is_matched: true,
         };
         assert_eq!(
-            detect_line_severity(Some(b"11-06 12:00:00.000 1 1 I Tag: combo"), &warn_bg_error_fg),
+            detect_line_severity(
+                Some(b"11-06 12:00:00.000 1 1 I Tag: combo"),
+                &warn_bg_error_fg
+            ),
             LineSeverity::Error
         );
 
@@ -589,7 +628,10 @@ mod tests {
             is_matched: true,
         };
         assert_eq!(
-            detect_line_severity(Some(b"11-06 12:00:00.000 1 1 I Tag: combo2"), &error_bg_warn_fg),
+            detect_line_severity(
+                Some(b"11-06 12:00:00.000 1 1 I Tag: combo2"),
+                &error_bg_warn_fg
+            ),
             LineSeverity::Error
         );
 
@@ -607,8 +649,14 @@ mod tests {
             ("Slate", false),
         ] {
             let hex = parse_color_spec(name, is_bg).expect(name);
-            assert!(!is_error_color(hex), "{name} (0x{hex:06X}) must not be Error");
-            assert!(!is_warn_color(hex), "{name} (0x{hex:06X}) must not be Warning");
+            assert!(
+                !is_error_color(hex),
+                "{name} (0x{hex:06X}) must not be Error"
+            );
+            assert!(
+                !is_warn_color(hex),
+                "{name} (0x{hex:06X}) must not be Warning"
+            );
             let style = ResolvedStyle {
                 bg_hex: if is_bg { Some(hex) } else { None },
                 fg_hex: if is_bg { None } else { Some(hex) },

@@ -1,6 +1,6 @@
+use crate::constants::parse_color_spec;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use crate::constants::parse_color_spec;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FilterRule {
@@ -129,8 +129,7 @@ pub fn parse_filters_json(json_str: &str) -> Result<Vec<FilterTabData>, serde_js
         }
         serde_json::Value::Array(arr) => {
             if arr.iter().any(|v| {
-                v.get("filters").is_some()
-                    || (v.get("name").is_some() && v.get("text").is_none())
+                v.get("filters").is_some() || (v.get("name").is_some() && v.get("text").is_none())
             }) {
                 serde_json::from_value(serde_json::Value::Array(arr))?
             } else {
@@ -220,10 +219,7 @@ mod tests {
         let tabs_single = parse_filters_json(&json_single).unwrap();
         assert_eq!(tabs_single[0].filters.len(), 2);
         assert_eq!(tabs_single[0].filters[0].id.to_string(), dup_id);
-        assert_ne!(
-            tabs_single[0].filters[0].id,
-            tabs_single[0].filters[1].id
-        );
+        assert_ne!(tabs_single[0].filters[0].id, tabs_single[0].filters[1].id);
 
         // Format 2: array of tab objects
         let json_multi = format!(
@@ -234,9 +230,8 @@ mod tests {
         assert_ne!(tabs_multi[0].filters[0].id, tabs_multi[1].filters[0].id);
 
         // Format 3: array of raw filter rules
-        let json_rules = format!(
-            r#"[{{"id":"{dup_id}","text":"a"}},{{"id":"{dup_id}","text":"b"}}]"#
-        );
+        let json_rules =
+            format!(r#"[{{"id":"{dup_id}","text":"a"}},{{"id":"{dup_id}","text":"b"}}]"#);
         let tabs_rules = parse_filters_json(&json_rules).unwrap();
         assert_eq!(tabs_rules[0].filters[0].id.to_string(), dup_id);
         assert_ne!(tabs_rules[0].filters[0].id, tabs_rules[0].filters[1].id);
@@ -244,7 +239,8 @@ mod tests {
 
     #[test]
     fn test_parse_filters_json_handles_tab_array_without_leading_filters_field() {
-        let json_empty_first = r#"[{"name": "Empty Tab"}, {"name": "Errors", "filters": [{"text": "ERR"}]}]"#;
+        let json_empty_first =
+            r#"[{"name": "Empty Tab"}, {"name": "Errors", "filters": [{"text": "ERR"}]}]"#;
         let tabs = parse_filters_json(json_empty_first).unwrap();
         assert_eq!(tabs.len(), 2);
         assert_eq!(tabs[0].name, "Empty Tab");

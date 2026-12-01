@@ -1,11 +1,11 @@
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 use rayon::prelude::*;
 use smallvec::SmallVec;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
-use crate::buffer::LogSource;
 use super::matcher::{MultiFilterMatcher, PreparedFilter};
 use super::model::FilterRule;
+use crate::buffer::LogSource;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct ResolvedStyle {
@@ -281,13 +281,14 @@ pub fn execute_filtering(
 
             for line_idx in start..end {
                 let raw_line = source.get_raw_line(line_idx).unwrap_or(b"");
-                let (is_visible, style, is_matched, flat_matches) = evaluate_and_style_line_with_matcher_full(
-                    raw_line,
-                    &prepared,
-                    &multi_matcher,
-                    show_only_filtered,
-                    Some(&mut local_counts),
-                );
+                let (is_visible, style, is_matched, flat_matches) =
+                    evaluate_and_style_line_with_matcher_full(
+                        raw_line,
+                        &prepared,
+                        &multi_matcher,
+                        show_only_filtered,
+                        Some(&mut local_counts),
+                    );
 
                 if is_visible {
                     visible_indices.push(line_idx);
@@ -445,7 +446,9 @@ pub fn append_streaming_batch_with_matcher(
 
     if trimmed_count > 0 {
         if !result.visible_indices.is_empty() {
-            let drop_count = result.visible_indices.partition_point(|&idx| idx < trimmed_count);
+            let drop_count = result
+                .visible_indices
+                .partition_point(|&idx| idx < trimmed_count);
             if drop_count > 0 {
                 if show_only_filtered {
                     result.total_matched_lines =
@@ -569,7 +572,9 @@ pub fn append_streaming_batch_with_matcher(
             result.visible_styles.push(style);
             result.visible_filter_matches.push(flat_matches);
         } else if !flat_matches.is_empty() {
-            result.excluded_filter_matches.push((line_idx, flat_matches));
+            result
+                .excluded_filter_matches
+                .push((line_idx, flat_matches));
         }
     }
 }

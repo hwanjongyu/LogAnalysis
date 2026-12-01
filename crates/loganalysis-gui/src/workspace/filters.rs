@@ -5,11 +5,125 @@ use super::LogAnalysisWorkspace;
 use crate::types::{DropPosition, FilterEditState, InputFocusTarget};
 
 pub const MAX_FILTER_PROFILE_BYTES: u64 = 10 * 1024 * 1024;
+pub const MAX_FILTER_TAB_NAME_CHARS: usize = 64;
 
 static TEMP_FILE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static FILTER_PROFILE_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-static FILTER_PROFILE_SAVE_GEN: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+
+/// Per-path serialization slot preventing concurrent writes to the same file while
+/// allowing independent save destinations to complete without cancelling one another.
+pub(crate) struct PathSaveSlot {
+    lock: std::sync::Mutex<()>,
+    latest_gen: std::sync::atomic::AtomicU64,
+}
+
+impl PathSaveSlot {
+    fn new() -> Self {
+        Self {
+            lock: std::sync::Mutex::new(()),
+            latest_gen: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+}
+
+/// Process-wide registry mapping lexically normalized destination paths to [`PathSaveSlot`]s.
+#[derive(Default)]
+pub(crate) struct FilterProfileSaveRegistry {
+    slots: std::sync::Mutex<
+        std::collections::HashMap<std::path::PathBuf, std::sync::Arc<PathSaveSlot>>,
+    >,
+}
+
+/// Purely lexical path normalization safe for UI-thread execution (`[INV-02-B]`):
+/// prepends `std::env::current_dir()` only when relative and collapses `.` / `..` components
+/// without performing any filesystem I/O or `canonicalize()`.
+pub(crate) fn normalize_save_key(path: &std::path::Path) -> std::path::PathBuf {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+
+    let mut normalized = std::path::PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => match normalized.components().next_back() {
+                Some(std::path::Component::Normal(_)) => {
+                    normalized.pop();
+                }
+                Some(std::path::Component::RootDir | std::path::Component::Prefix(_)) => {}
+                _ => normalized.push(comp),
+            },
+            other => normalized.push(other),
+        }
+    }
+    normalized
+}
+
+impl FilterProfileSaveRegistry {
+    /// Returns the per-path slot and advances its monotonic save generation.
+    pub(crate) fn next_generation_for(
+        &self,
+        path: &std::path::Path,
+    ) -> (std::sync::Arc<PathSaveSlot>, u64) {
+        let key = normalize_save_key(path);
+        let mut map = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() > 64 {
+            map.retain(|existing_key, slot| {
+                existing_key == &key
+                    || std::sync::Arc::strong_count(slot) > 1
+                    || slot.lock.try_lock().is_err()
+            });
+        }
+        let slot = map
+            .entry(key)
+            .or_insert_with(|| std::sync::Arc::new(PathSaveSlot::new()))
+            .clone();
+        drop(map);
+        let save_gen = slot
+            .latest_gen
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        (slot, save_gen)
+    }
+}
+
+static FILTER_PROFILE_SAVE_REGISTRY: std::sync::OnceLock<FilterProfileSaveRegistry> =
+    std::sync::OnceLock::new();
+
+pub(crate) fn global_filter_save_registry() -> &'static FilterProfileSaveRegistry {
+    FILTER_PROFILE_SAVE_REGISTRY.get_or_init(FilterProfileSaveRegistry::default)
+}
+
+/// Serializes writes targeting the same normalized path and skips superseded saves (`Ok(false)`).
+pub(crate) fn save_filters_serialized_with(
+    path: &std::path::Path,
+    json_bytes: &[u8],
+    save_gen: u64,
+    slot: &PathSaveSlot,
+) -> std::io::Result<bool> {
+    let _guard = slot.lock.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.latest_gen.load(std::sync::atomic::Ordering::SeqCst) != save_gen {
+        return Ok(false);
+    }
+    write_file_atomically(path, json_bytes).map(|()| true)
+}
+
+/// Validates and trims a filter tab name, rejecting empty/whitespace and names exceeding 64 chars.
+pub fn validate_filter_tab_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Tab name cannot be empty".to_string());
+    }
+    if trimmed.chars().count() > MAX_FILTER_TAB_NAME_CHARS {
+        return Err(format!(
+            "Tab name must be {MAX_FILTER_TAB_NAME_CHARS} characters or fewer"
+        ));
+    }
+    Ok(trimmed.to_string())
+}
 
 /// Returns `true` only if neither edits nor profile loads occurred since the save snapshot was captured.
 #[inline]
@@ -508,6 +622,7 @@ impl LogAnalysisWorkspace {
             tab.modified = false;
         }
         self.dismiss_filter_edit_modal_if_open();
+        self.dismiss_tab_rename_modal_if_open();
         self.filter_profile_edit_gen = self.filter_profile_edit_gen.wrapping_add(1);
         self.filter_tabs = tabs;
         self.active_tab_index = 0;
@@ -642,6 +757,12 @@ impl LogAnalysisWorkspace {
     /// Opens modal to add new filter rule
     pub fn open_add_filter_modal(&mut self, cx: &mut Context<Self>) {
         self.clear_filter_drag_state_fields();
+        self.is_overflow_menu_open = false;
+        self.adb.is_device_selector_open = false;
+        self.is_command_palette_open = false;
+        self.bookmarks.is_note_modal_open = false;
+        self.bookmarks.note_editing_source_idx = None;
+        self.dismiss_tab_rename_modal_if_open();
         self.is_update_modal_open = false;
         self.modal_pattern_input.update(cx, |input, cx| {
             input.clear(cx);
@@ -666,6 +787,12 @@ impl LogAnalysisWorkspace {
     /// Opens modal to edit existing filter rule
     pub fn open_edit_filter_modal(&mut self, rule_idx: usize, cx: &mut Context<Self>) {
         self.clear_filter_drag_state(cx);
+        self.is_overflow_menu_open = false;
+        self.adb.is_device_selector_open = false;
+        self.is_command_palette_open = false;
+        self.bookmarks.is_note_modal_open = false;
+        self.bookmarks.note_editing_source_idx = None;
+        self.dismiss_tab_rename_modal_if_open();
         self.is_update_modal_open = false;
         if let Some(tab) = self.filter_tabs.get(self.active_tab_index) {
             if let Some(rule) = tab.filters.get(rule_idx) {
@@ -808,8 +935,9 @@ impl LogAnalysisWorkspace {
     ) {
         let edit_gen = self.filter_profile_edit_gen;
         let load_gen = self.filter_profile_load_gen;
-        let save_gen =
-            FILTER_PROFILE_SAVE_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        self.filter_profile_save_gen = self.filter_profile_save_gen.wrapping_add(1);
+        let ui_save_gen = self.filter_profile_save_gen;
+        let (slot, save_gen) = global_filter_save_registry().next_generation_for(&path);
 
         cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let bg_executor = cx.background_executor().clone();
@@ -820,15 +948,7 @@ impl LogAnalysisWorkspace {
             async move {
                 let write_res = bg_executor
                     .spawn(async move {
-                        let _guard = FILTER_PROFILE_SAVE_LOCK
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        if FILTER_PROFILE_SAVE_GEN.load(std::sync::atomic::Ordering::SeqCst)
-                            != save_gen
-                        {
-                            return Ok(false);
-                        }
-                        write_file_atomically(&path_for_bg, &json_bytes).map(|()| true)
+                        save_filters_serialized_with(&path_for_bg, &json_bytes, save_gen, &slot)
                     })
                     .await;
 
@@ -840,7 +960,8 @@ impl LogAnalysisWorkspace {
                                 edit_gen,
                                 workspace.filter_profile_load_gen,
                                 load_gen,
-                            ) {
+                            ) && workspace.filter_profile_save_gen == ui_save_gen
+                            {
                                 workspace.set_filter_profile_saved(&path);
                             }
                             workspace.status_text = format!("Saved filters to {:?}", path).into();
@@ -1011,6 +1132,7 @@ impl LogAnalysisWorkspace {
     pub fn add_filter_tab(&mut self, cx: &mut Context<Self>) {
         self.clear_filter_drag_state_fields();
         self.dismiss_filter_edit_modal_if_open();
+        self.dismiss_tab_rename_modal_if_open();
         let new_tab_name = format!("Tab {}", self.filter_tabs.len() + 1);
         self.filter_tabs.push(FilterTabData {
             name: new_tab_name.clone(),
@@ -1036,6 +1158,7 @@ impl LogAnalysisWorkspace {
         }
 
         self.dismiss_filter_edit_modal_if_open();
+        self.dismiss_tab_rename_modal_if_open();
         let removed = self.filter_tabs.remove(self.active_tab_index);
         if self.active_tab_index >= self.filter_tabs.len() {
             self.active_tab_index = self.filter_tabs.len() - 1;
@@ -1046,15 +1169,102 @@ impl LogAnalysisWorkspace {
         cx.notify();
     }
 
-    /// Renames the current filter tab (Ctrl+R)
+    /// Dismisses the tab rename modal without notifying (for mutual exclusivity and tab mutations).
+    pub(crate) fn dismiss_tab_rename_modal_if_open(&mut self) {
+        if !self.is_tab_rename_modal_open {
+            return;
+        }
+        self.is_tab_rename_modal_open = false;
+        self.tab_rename_index = None;
+        self.tab_rename_error = None;
+        if self.input_focus == InputFocusTarget::TabRename {
+            self.input_focus = InputFocusTarget::None;
+        }
+    }
+
+    /// Opens the floating Tab Rename modal for `tab_idx`, pre-filling and selecting the current name.
+    pub fn open_tab_rename_modal_for_index(&mut self, tab_idx: usize, cx: &mut Context<Self>) {
+        let Some(current_name) = self.filter_tabs.get(tab_idx).map(|t| t.name.clone()) else {
+            return;
+        };
+
+        self.clear_filter_drag_state_fields();
+        self.is_overflow_menu_open = false;
+        self.adb.is_device_selector_open = false;
+        self.is_command_palette_open = false;
+        self.bookmarks.is_note_modal_open = false;
+        self.bookmarks.note_editing_source_idx = None;
+        self.is_update_modal_open = false;
+        if self.filter_edit_modal.is_open {
+            self.close_filter_modal(cx);
+        }
+
+        self.tab_rename_input.update(cx, |input, cx| {
+            input.set_text(&current_name, cx);
+            input.select_all_text(cx);
+        });
+        self.tab_rename_error = None;
+        self.tab_rename_index = Some(tab_idx);
+        self.is_tab_rename_modal_open = true;
+        self.input_focus = InputFocusTarget::TabRename;
+        cx.notify();
+    }
+
+    /// Opens the Tab Rename modal for the currently active filter tab (Ctrl+R).
     pub fn rename_current_tab(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.filter_tabs.get_mut(self.active_tab_index) {
-            let next_name = format!("{}_renamed", tab.name);
-            tab.name = next_name.clone();
-            self.mark_filter_tabs_modified();
-            self.status_text = format!("Renamed tab to: {}", next_name).into();
+        self.open_tab_rename_modal_for_index(self.active_tab_index, cx);
+    }
+
+    /// Closes the Tab Rename modal cleanly.
+    pub fn close_tab_rename_modal(&mut self, cx: &mut Context<Self>) {
+        if self.is_tab_rename_modal_open
+            || self.tab_rename_index.is_some()
+            || self.tab_rename_error.is_some()
+        {
+            self.is_tab_rename_modal_open = false;
+            self.tab_rename_index = None;
+            self.tab_rename_error = None;
+            if self.input_focus == InputFocusTarget::TabRename {
+                self.input_focus = InputFocusTarget::None;
+            }
             cx.notify();
         }
+    }
+
+    /// Validates and commits the new tab name from the Tab Rename modal.
+    pub fn save_tab_rename(&mut self, cx: &mut Context<Self>) {
+        if !self.is_tab_rename_modal_open {
+            return;
+        }
+        let raw = self.tab_rename_input.read(cx).text();
+        let validated = match validate_filter_tab_name(&raw) {
+            Ok(name) => name,
+            Err(err) => {
+                self.tab_rename_error = Some(err);
+                self.input_focus = InputFocusTarget::TabRename;
+                cx.notify();
+                return;
+            }
+        };
+
+        let Some(tab_idx) = self.tab_rename_index else {
+            self.close_tab_rename_modal(cx);
+            return;
+        };
+        let Some(tab) = self.filter_tabs.get_mut(tab_idx) else {
+            self.close_tab_rename_modal(cx);
+            return;
+        };
+
+        if tab.name == validated {
+            self.close_tab_rename_modal(cx);
+            return;
+        }
+
+        tab.name = validated.clone();
+        self.mark_filter_tabs_modified();
+        self.status_text = format!("Renamed tab to: {}", validated).into();
+        self.close_tab_rename_modal(cx);
     }
 
     /// Toggles active state of a whole tab
@@ -1074,6 +1284,7 @@ impl LogAnalysisWorkspace {
         self.clear_filter_drag_state(cx);
         if tab_idx < self.filter_tabs.len() {
             self.dismiss_filter_edit_modal_if_open();
+            self.dismiss_tab_rename_modal_if_open();
             self.active_tab_index = tab_idx;
             cx.notify();
         }
@@ -1775,5 +1986,100 @@ mod tests {
         assert!(validate_filter_pattern("(?=a{300})b", true, true).is_err());
         assert!(validate_filter_pattern(r"ERROR\[\d+\]", true, true).is_ok());
         assert!(validate_filter_pattern("ERROR", false, false).is_ok());
+    }
+
+    #[test]
+    fn test_validate_filter_tab_name() {
+        use super::{validate_filter_tab_name, MAX_FILTER_TAB_NAME_CHARS};
+
+        assert!(validate_filter_tab_name("").is_err());
+        assert!(validate_filter_tab_name("   \t\n  ").is_err());
+        assert_eq!(
+            validate_filter_tab_name("  Network Errors  "),
+            Ok("Network Errors".to_string())
+        );
+
+        let exact_ascii = "a".repeat(MAX_FILTER_TAB_NAME_CHARS);
+        assert_eq!(validate_filter_tab_name(&exact_ascii), Ok(exact_ascii));
+
+        let exact_cjk = "가".repeat(MAX_FILTER_TAB_NAME_CHARS);
+        assert_eq!(validate_filter_tab_name(&exact_cjk), Ok(exact_cjk));
+
+        let too_long_ascii = "a".repeat(MAX_FILTER_TAB_NAME_CHARS + 1);
+        assert!(validate_filter_tab_name(&too_long_ascii).is_err());
+
+        let too_long_cjk = "한".repeat(MAX_FILTER_TAB_NAME_CHARS + 1);
+        assert!(validate_filter_tab_name(&too_long_cjk).is_err());
+    }
+
+    #[test]
+    fn test_per_path_save_coordinator_independent_paths_and_same_path_supersede() {
+        use super::{normalize_save_key, save_filters_serialized_with, FilterProfileSaveRegistry};
+        use std::sync::{Arc, Barrier};
+
+        let dir = tempfile::TempDir::new().expect("create temp dir");
+        let path_a = dir.path().join("a.json");
+        let path_a_dot = dir.path().join(".").join("a.json");
+        let path_b = dir.path().join("b.json");
+
+        assert_eq!(normalize_save_key(&path_a), normalize_save_key(&path_a_dot));
+        assert_ne!(normalize_save_key(&path_a), normalize_save_key(&path_b));
+
+        let registry = FilterProfileSaveRegistry::default();
+        let (slot_a, gen_a1) = registry.next_generation_for(&path_a);
+        let (slot_b, gen_b1) = registry.next_generation_for(&path_b);
+        assert_eq!(gen_a1, 1);
+        assert_eq!(gen_b1, 1);
+        assert!(!Arc::ptr_eq(&slot_a, &slot_b));
+
+        // Independent paths run concurrently and BOTH succeed (neither cancels the other).
+        let barrier = Arc::new(Barrier::new(2));
+        let (res_a, res_b) = std::thread::scope(|s| {
+            let ba = Arc::clone(&barrier);
+            let pa = path_a.clone();
+            let sa = Arc::clone(&slot_a);
+            let h_a = s.spawn(move || {
+                ba.wait();
+                save_filters_serialized_with(&pa, br#"{"tab":"A"}"#, gen_a1, &sa)
+            });
+
+            let bb = Arc::clone(&barrier);
+            let pb = path_b.clone();
+            let sb = Arc::clone(&slot_b);
+            let h_b = s.spawn(move || {
+                bb.wait();
+                save_filters_serialized_with(&pb, br#"{"tab":"B"}"#, gen_b1, &sb)
+            });
+
+            (h_a.join().unwrap(), h_b.join().unwrap())
+        });
+        assert!(res_a.unwrap());
+        assert!(res_b.unwrap());
+        assert_eq!(std::fs::read(&path_a).unwrap(), br#"{"tab":"A"}"#);
+        assert_eq!(std::fs::read(&path_b).unwrap(), br#"{"tab":"B"}"#);
+
+        // Lexical alias dir/./a.json resolves to the SAME slot and supersedes stale gen on dir/a.json.
+        let (slot_a_stale, gen_stale) = registry.next_generation_for(&path_a);
+        let (slot_a_fresh, gen_fresh) = registry.next_generation_for(&path_a_dot);
+        assert!(Arc::ptr_eq(&slot_a, &slot_a_stale));
+        assert!(Arc::ptr_eq(&slot_a_stale, &slot_a_fresh));
+        assert_eq!(gen_stale, 2);
+        assert_eq!(gen_fresh, 3);
+
+        let stale_ok =
+            save_filters_serialized_with(&path_a, br#"{"tab":"STALE"}"#, gen_stale, &slot_a_stale)
+                .unwrap();
+        assert!(!stale_ok, "superseded generation on same path must abort");
+        assert_eq!(std::fs::read(&path_a).unwrap(), br#"{"tab":"A"}"#);
+
+        let fresh_ok = save_filters_serialized_with(
+            &path_a_dot,
+            br#"{"tab":"FRESH"}"#,
+            gen_fresh,
+            &slot_a_fresh,
+        )
+        .unwrap();
+        assert!(fresh_ok);
+        assert_eq!(std::fs::read(&path_a).unwrap(), br#"{"tab":"FRESH"}"#);
     }
 }

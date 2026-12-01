@@ -1,12 +1,11 @@
-use std::ops::{Deref, DerefMut, Range};
 use gpui::{
-    actions, div, fill, point, prelude::*, px, relative, rgba, size,
-    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
+    actions, div, fill, point, prelude::*, px, relative, rgba, size, App, Bounds, ClipboardItem,
+    Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
+    EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
     SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
 };
+use std::ops::{Deref, DerefMut, Range};
 use unicode_segmentation::UnicodeSegmentation;
 
 actions!(
@@ -107,7 +106,10 @@ pub fn clamp_range_to_char_boundaries(content: &str, range: Range<usize>) -> Ran
 }
 
 /// Removes the uncommitted IME preedit `marked_range` slice from `content` and returns `(new_content, cursor_utf8_offset)`.
-pub fn strip_marked_range_from_content(content: &str, marked_range: Range<usize>) -> (String, usize) {
+pub fn strip_marked_range_from_content(
+    content: &str,
+    marked_range: Range<usize>,
+) -> (String, usize) {
     let clamped = clamp_range_to_char_boundaries(content, marked_range);
     let stripped = format!("{}{}", &content[..clamped.start], &content[clamped.end..]);
     (stripped, clamped.start)
@@ -308,8 +310,7 @@ impl TextInputState {
         let start = clamped.start;
         let end = clamped.end;
 
-        self.content =
-            (self.content[0..start].to_owned() + new_text + &self.content[end..]).into();
+        self.content = (self.content[0..start].to_owned() + new_text + &self.content[end..]).into();
         let new_cursor = start + new_text.len();
         self.selected_range = new_cursor..new_cursor;
         self.pivot = new_cursor;
@@ -333,8 +334,7 @@ impl TextInputState {
         let start = clamped.start;
         let end = clamped.end;
 
-        self.content =
-            (self.content[0..start].to_owned() + new_text + &self.content[end..]).into();
+        self.content = (self.content[0..start].to_owned() + new_text + &self.content[end..]).into();
 
         if !new_text.is_empty() {
             self.marked_range = Some(start..start + new_text.len());
@@ -347,7 +347,8 @@ impl TextInputState {
             .map(|r| utf16_range_to_utf8_in_str(new_text, r))
             .map(|new_r| (start + new_r.start)..(start + new_r.end))
             .unwrap_or_else(|| (start + new_text.len())..(start + new_text.len()));
-        let sel_clamped = clamp_range_to_char_boundaries(&self.content, self.selected_range.clone());
+        let sel_clamped =
+            clamp_range_to_char_boundaries(&self.content, self.selected_range.clone());
         self.selected_range = sel_clamped;
         self.pivot = self.selected_range.start;
         self.selection_reversed = false;
@@ -481,6 +482,12 @@ impl TextInput {
         self.set_text("", cx);
     }
 
+    /// Selects the entire input text content and clears any active IME preedit range.
+    pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
+        self.select_all_state();
+        cx.notify();
+    }
+
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.state.move_cursor_state(offset);
         cx.notify();
@@ -503,7 +510,8 @@ impl TextInput {
         if self.content.is_empty() {
             return 0;
         }
-        let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref()) else {
+        let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
+        else {
             return 0;
         };
         let rel_x = (position.x - bounds.left() + self.scroll_offset).max(px(0.0));
@@ -602,7 +610,12 @@ impl TextInput {
         self.is_selecting = false;
     }
 
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_selecting {
             let index = self.index_for_mouse_position(event.position);
             self.select_to(index, cx);
@@ -620,7 +633,8 @@ impl TextInput {
 
     fn copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
-            let clamped = clamp_range_to_char_boundaries(&self.content, self.selected_range.clone());
+            let clamped =
+                clamp_range_to_char_boundaries(&self.content, self.selected_range.clone());
             if !clamped.is_empty() {
                 let text = self.content[clamped].to_string();
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -630,7 +644,8 @@ impl TextInput {
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
-            let clamped = clamp_range_to_char_boundaries(&self.content, self.selected_range.clone());
+            let clamped =
+                clamp_range_to_char_boundaries(&self.content, self.selected_range.clone());
             if !clamped.is_empty() {
                 let text = self.content[clamped.clone()].to_string();
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -659,7 +674,10 @@ impl EntityInputHandler for TextInput {
         actual_range.replace(self.range_to_utf16(&range));
         let start = range.start.min(self.content.len());
         let end = range.end.min(self.content.len());
-        if start <= end && self.content.is_char_boundary(start) && self.content.is_char_boundary(end) {
+        if start <= end
+            && self.content.is_char_boundary(start)
+            && self.content.is_char_boundary(end)
+        {
             Some(self.content[start..end].to_string())
         } else {
             None
@@ -754,7 +772,9 @@ impl EntityInputHandler for TextInput {
         let last_layout = self.last_layout.as_ref()?;
         let rel_x = point.x - bounds.left() + self.scroll_offset;
         let utf8_index = last_layout.closest_index_for_x(rel_x);
-        let safe_utf8_index = self.content.floor_char_boundary(utf8_index.min(self.content.len()));
+        let safe_utf8_index = self
+            .content
+            .floor_char_boundary(utf8_index.min(self.content.len()));
         Some(self.offset_to_utf16(safe_utf8_index))
     }
 }
@@ -1280,7 +1300,10 @@ mod tests {
         assert_eq!(&text[clamp_range_to_char_boundaries(text, 4..8)], "녕하");
 
         assert_eq!(clamp_range_to_char_boundaries(text, 5..13), 3..15);
-        assert_eq!(&text[clamp_range_to_char_boundaries(text, 5..13)], "녕하세요");
+        assert_eq!(
+            &text[clamp_range_to_char_boundaries(text, 5..13)],
+            "녕하세요"
+        );
 
         // Boundary edges and out of bounds
         assert_eq!(clamp_range_to_char_boundaries(text, 14..20), 12..15);
@@ -1301,7 +1324,10 @@ mod tests {
         assert_eq!(&text[clamp_range_to_char_boundaries(text, 7..11)], "語テ");
 
         assert_eq!(clamp_range_to_char_boundaries(text, 10..16), 9..18);
-        assert_eq!(&text[clamp_range_to_char_boundaries(text, 10..16)], "テスト");
+        assert_eq!(
+            &text[clamp_range_to_char_boundaries(text, 10..16)],
+            "テスト"
+        );
 
         // Inverted
         assert_eq!(clamp_range_to_char_boundaries(text, 11..7), 6..12);
@@ -1411,26 +1437,46 @@ mod tests {
         // Slicing inside Korean '안' (0..3) with 1..2
         let clamped1 = clamp_range_to_char_boundaries(text, 1..2);
         assert_eq!(clamped1, 0..3);
-        let res1 = format!("{}{}{}", &text[..clamped1.start], "대", &text[clamped1.end..]);
+        let res1 = format!(
+            "{}{}{}",
+            &text[..clamped1.start],
+            "대",
+            &text[clamped1.end..]
+        );
         assert_eq!(res1, "대녕하세요 세계 🚀");
 
         // Slicing across '안' and '녕' with 1..4
         let clamped2 = clamp_range_to_char_boundaries(text, 1..4);
         assert_eq!(clamped2, 0..6);
-        let res2 = format!("{}{}{}", &text[..clamped2.start], "안녕", &text[clamped2.end..]);
+        let res2 = format!(
+            "{}{}{}",
+            &text[..clamped2.start],
+            "안녕",
+            &text[clamped2.end..]
+        );
         assert_eq!(res2, "안녕하세요 세계 🚀");
 
         // Slicing inside emoji '🚀' (22..26) with 23..25
         let emoji_pos = text.find('🚀').unwrap();
         let clamped3 = clamp_range_to_char_boundaries(text, emoji_pos + 1..emoji_pos + 3);
         assert_eq!(clamped3, emoji_pos..emoji_pos + 4);
-        let res3 = format!("{}{}{}", &text[..clamped3.start], "🔥", &text[clamped3.end..]);
+        let res3 = format!(
+            "{}{}{}",
+            &text[..clamped3.start],
+            "🔥",
+            &text[clamped3.end..]
+        );
         assert_eq!(res3, "안녕하세요 세계 🔥");
 
         // Inverted range replacement
         let clamped4 = clamp_range_to_char_boundaries(text, 6..3);
         assert_eq!(clamped4, 3..6); // '녕'
-        let res4 = format!("{}{}{}", &text[..clamped4.start], "심", &text[clamped4.end..]);
+        let res4 = format!(
+            "{}{}{}",
+            &text[..clamped4.start],
+            "심",
+            &text[clamped4.end..]
+        );
         assert_eq!(res4, "안심하세요 세계 🚀");
     }
 

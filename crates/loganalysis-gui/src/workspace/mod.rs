@@ -19,7 +19,8 @@ pub use dock::{
 };
 pub use filters::{
     compute_drop_target_index, remap_editing_index_on_delete, remap_editing_index_on_duplicate,
-    remap_index_after_move, validate_modal_hex_field,
+    remap_index_after_move, validate_filter_tab_name, validate_modal_hex_field,
+    MAX_FILTER_TAB_NAME_CHARS,
 };
 pub use pattern_history::{PatternHistory, PatternHistoryEntry};
 pub use recent_files::{
@@ -94,6 +95,9 @@ pub struct LogAnalysisWorkspace {
     pub(crate) log_source: Option<Arc<ActiveLogSource>>,
     pub(crate) primary_source_gen: u64,
     pub(crate) filter_result: Option<Arc<FilterResult>>,
+    pub(crate) filter_result_revision: u64,
+    pub(crate) last_analytics_snapshot: Option<(u64, bool)>,
+    pub(crate) analytics_rows_mirror: Option<adb::PagedAnalyticsRows>,
     pub(crate) heatmap_data: Option<Arc<HeatmapData>>,
     pub(crate) timeline_data: Option<Arc<EpsTimelineData>>,
     pub(crate) is_timeline_visible: bool,
@@ -109,6 +113,11 @@ pub struct LogAnalysisWorkspace {
     pub(crate) active_filter_profile_path: Option<std::path::PathBuf>,
     pub(crate) filter_profile_edit_gen: u64,
     pub(crate) filter_profile_load_gen: u64,
+    pub(crate) filter_profile_save_gen: u64,
+    pub(crate) is_tab_rename_modal_open: bool,
+    pub(crate) tab_rename_index: Option<usize>,
+    pub(crate) tab_rename_input: Entity<TextInput>,
+    pub(crate) tab_rename_error: Option<String>,
     pub(crate) show_only_filtered: bool,
     pub(crate) filter_cancel_gen: Arc<AtomicU64>,
     pub(crate) cached_stream_filters: Option<Arc<CompiledStreamFilters>>,
@@ -217,7 +226,7 @@ pub struct LogAnalysisWorkspace {
 /// Priority action to execute when Escape key is pressed in the application,
 /// evaluated in strict reverse z-order:
 /// 1. Floating ephemeral menus (Overflow menu -> ADB device selector)
-/// 2. Modals and drawers (Filter modal -> Note modal -> Update modal -> Bookmark drawer -> Command palette)
+/// 2. Modals and drawers (Filter modal -> Note modal -> Tab rename modal -> Update modal -> Bookmark drawer -> Command palette)
 /// 3. Collapsible bottom inspector (Line Detail)
 /// 4. Active log row selection (Primary / Secondary)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,6 +235,7 @@ pub enum EscapeAction {
     CloseDeviceSelector,
     CloseFilterModal,
     CloseNoteModal,
+    CloseTabRenameModal,
     CloseUpdateModal,
     CloseBookmarkDrawer,
     CloseCommandPalette,
@@ -241,6 +251,7 @@ pub fn determine_escape_action(
     is_device_selector_open: bool,
     is_filter_modal_open: bool,
     is_note_modal_open: bool,
+    is_tab_rename_modal_open: bool,
     is_update_modal_open: bool,
     is_bookmark_drawer_open: bool,
     is_command_palette_open: bool,
@@ -255,6 +266,8 @@ pub fn determine_escape_action(
         EscapeAction::CloseFilterModal
     } else if is_note_modal_open {
         EscapeAction::CloseNoteModal
+    } else if is_tab_rename_modal_open {
+        EscapeAction::CloseTabRenameModal
     } else if is_update_modal_open {
         EscapeAction::CloseUpdateModal
     } else if is_bookmark_drawer_open {
@@ -275,6 +288,7 @@ pub fn determine_escape_action(
 pub(crate) enum ModalKeyLayer {
     FilterEditModal,
     NoteEditModal,
+    TabRenameModal,
     UpdateModal,
     CommandPalette,
     BookmarkDrawer,
@@ -285,6 +299,7 @@ pub(crate) enum ModalKeyLayer {
 pub(crate) fn resolve_modal_key_layer(
     is_filter_modal_open: bool,
     is_note_modal_open: bool,
+    is_tab_rename_modal_open: bool,
     is_update_modal_open: bool,
     is_command_palette_open: bool,
     is_bookmark_drawer_open: bool,
@@ -293,6 +308,8 @@ pub(crate) fn resolve_modal_key_layer(
         ModalKeyLayer::FilterEditModal
     } else if is_note_modal_open {
         ModalKeyLayer::NoteEditModal
+    } else if is_tab_rename_modal_open {
+        ModalKeyLayer::TabRenameModal
     } else if is_update_modal_open {
         ModalKeyLayer::UpdateModal
     } else if is_command_palette_open {
@@ -305,14 +322,19 @@ pub(crate) fn resolve_modal_key_layer(
 }
 
 /// Pure helper returning `true` when any blocking modal dialog (`FilterEditModal`,
-/// `NoteEditModal`, `CommandPalette`, or `UpdateModal`) is open.
+/// `NoteEditModal`, `TabRenameModal`, `CommandPalette`, or `UpdateModal`) is open.
 pub(crate) fn is_blocking_modal_open(
     is_filter_modal_open: bool,
     is_note_modal_open: bool,
+    is_tab_rename_modal_open: bool,
     is_command_palette_open: bool,
     is_update_modal_open: bool,
 ) -> bool {
-    is_filter_modal_open || is_note_modal_open || is_command_palette_open || is_update_modal_open
+    is_filter_modal_open
+        || is_note_modal_open
+        || is_tab_rename_modal_open
+        || is_command_palette_open
+        || is_update_modal_open
 }
 
 impl LogAnalysisWorkspace {
@@ -484,6 +506,25 @@ impl LogAnalysisWorkspace {
         )
         .detach();
 
+        let tab_rename_input = cx.new(|cx| TextInput::new("Enter filter tab name...", cx));
+
+        cx.subscribe(
+            &tab_rename_input,
+            |this, _input, event: &TextInputEvent, cx| match event {
+                TextInputEvent::Submit => {
+                    this.save_tab_rename(cx);
+                }
+                TextInputEvent::Cancel => {
+                    this.close_tab_rename_modal(cx);
+                }
+                TextInputEvent::Change => {
+                    this.tab_rename_error = None;
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+
         let mut split_view = SplitViewController::new();
         split_view.is_split_vertical = true;
         let (default_dock_width, default_dock_height) = default_filter_dock_size();
@@ -493,6 +534,9 @@ impl LogAnalysisWorkspace {
             log_source: None,
             primary_source_gen: 0,
             filter_result: None,
+            filter_result_revision: 0,
+            last_analytics_snapshot: None,
+            analytics_rows_mirror: None,
             heatmap_data: None,
             timeline_data: None,
             is_timeline_visible: WORKSPACE_DEFAULTS.is_timeline_visible,
@@ -507,6 +551,11 @@ impl LogAnalysisWorkspace {
             active_filter_profile_path: None,
             filter_profile_edit_gen: 0,
             filter_profile_load_gen: 0,
+            filter_profile_save_gen: 0,
+            is_tab_rename_modal_open: false,
+            tab_rename_index: None,
+            tab_rename_input,
+            tab_rename_error: None,
             show_only_filtered: false,
             filter_cancel_gen: Arc::new(AtomicU64::new(0)),
             cached_stream_filters: None,
@@ -745,8 +794,44 @@ impl LogAnalysisWorkspace {
         .detach();
     }
 
+    /// Checks if an mmap-backed source has shrunk on disk below its mapped byte length.
+    /// When detected, logs a warning, surfaces a recovery hint in `status_text`, notifies the UI,
+    /// and returns `true` so callers abort before reading potentially invalidated memory mappings.
+    pub(crate) fn handle_truncated_source_if_detected(
+        &mut self,
+        source: &ActiveLogSource,
+        is_secondary: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !source.is_truncated_on_disk() {
+            return false;
+        }
+        let pane_label = if is_secondary { "secondary" } else { "primary" };
+        crate::logging::log_event(
+            "WARN",
+            &format!("Detected on-disk truncation for {pane_label} mmap source; aborting read"),
+        );
+        self.status_text = if is_secondary {
+            "⚠ Secondary source file was truncated on disk — reopen the secondary file".into()
+        } else {
+            "⚠ Source file was truncated on disk — reopen/reload the file to read safely".into()
+        };
+        cx.notify();
+        true
+    }
+
     /// Re-evaluates active filters in the background using Rayon
     pub fn reapply_filters(&mut self, cx: &mut Context<Self>) {
+        self.reapply_filters_with_resume_baseline(None, cx);
+    }
+
+    /// Re-evaluates active filters in the background, optionally updating `unseen_live_lines`
+    /// from the exact post-flush filtered delta when resuming from a paused ADB stream.
+    pub(crate) fn reapply_filters_with_resume_baseline(
+        &mut self,
+        resume_baseline: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
         self.search_ctrl.abort_ongoing_searches();
         if self.split_view.is_split_view && self.split_view.secondary_log_source.is_some() {
             self.reapply_secondary_filters(cx);
@@ -755,13 +840,25 @@ impl LogAnalysisWorkspace {
         let compiled = self.rebuild_cached_stream_filters();
 
         let Some(source) = self.log_source.clone() else {
+            self.adb.pending_resume_unseen_gen = None;
             return;
         };
+        if self.handle_truncated_source_if_detected(&source, false, cx) {
+            self.adb.pending_resume_unseen_gen = None;
+            return;
+        }
 
         let active_filters = compiled.rules().to_vec();
         let generation = self.filter_cancel_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        if resume_baseline.is_some() {
+            self.adb.pending_resume_unseen_gen = Some(generation);
+        } else {
+            self.adb.pending_resume_unseen_gen = None;
+        }
         let token = self.filter_cancel_gen.clone();
         let show_only = self.show_only_filtered;
+        let include_timeline = self.is_timeline_visible;
+        let is_streaming_source = matches!(&*source, ActiveLogSource::Stream(_));
 
         let snapshot_len = source.line_count();
         let snapshot_trimmed = source.total_trimmed();
@@ -790,44 +887,93 @@ impl LogAnalysisWorkspace {
                             &res.visible_styles,
                             200,
                         );
-                        let timeline = EpsTimelineData::compute(
-                            &*source_for_bg,
-                            &res.visible_indices,
-                            &res.visible_styles,
-                            80,
-                        );
-                        Some((res, heatmap, timeline))
+                        let timeline = if include_timeline {
+                            Some(EpsTimelineData::compute(
+                                &*source_for_bg,
+                                &res.visible_indices,
+                                &res.visible_styles,
+                                80,
+                            ))
+                        } else {
+                            None
+                        };
+                        let mirror = if is_streaming_source {
+                            Some(adb::PagedAnalyticsRows::rebuild_from_filter_result(
+                                &res,
+                                snapshot_trimmed,
+                            ))
+                        } else {
+                            None
+                        };
+                        Some((res, heatmap, timeline, mirror))
                     })
                     .await;
 
-                if let Some((res, heatmap, timeline)) = result {
+                if let Some((res, heatmap, timeline, mut mirror)) = result {
                     let _ = this.update(&mut async_cx, |workspace, cx| {
                         // Check if a newer generation superseded this task
                         if workspace.filter_cancel_gen.load(Ordering::SeqCst) != generation {
                             return;
                         }
 
+                        let pre_reconcile_visible_len = res.visible_indices.len();
                         let mut final_res = res;
-                        let Some(src) = &workspace.log_source else {
+                        let Some(src) = workspace.log_source.clone() else {
                             return;
                         };
+                        if let Some(baseline) = resume_baseline {
+                            if workspace.adb.pending_resume_unseen_gen == Some(generation) {
+                                workspace.adb.pending_resume_unseen_gen = None;
+                                if workspace.adb.is_streaming && !workspace.adb.auto_scroll {
+                                    let newly_visible = adb::compute_resume_unseen_delta(
+                                        pre_reconcile_visible_len,
+                                        baseline,
+                                    );
+                                    workspace.adb.record_unseen_live_lines(newly_visible);
+                                }
+                            }
+                        }
+
                         let caught_up = reconcile_snapshot_filter_result(
                             &mut final_res,
-                            src,
+                            &src,
                             snapshot_len,
                             snapshot_trimmed,
                             &compiled_for_ui,
                             show_only,
                         );
+                        if caught_up {
+                            if let Some(ref mut m) = mirror {
+                                let current_total_trimmed = src.total_trimmed();
+                                m.trim_before(current_total_trimmed);
+                                let surviving_len = m.len();
+                                m.append_batch(&final_res, surviving_len, current_total_trimmed);
+                            }
+                        }
 
                         workspace
                             .analytics_cancel_gen
                             .fetch_add(1, Ordering::SeqCst);
                         workspace.filter_result = Some(Arc::new(final_res));
+                        workspace.filter_result_revision =
+                            workspace.filter_result_revision.wrapping_add(1);
+                        workspace.analytics_rows_mirror = mirror;
                         workspace.heatmap_data = Some(Arc::new(heatmap));
-                        workspace.timeline_data = Some(Arc::new(timeline));
-                        if caught_up {
+                        workspace.timeline_data = if workspace.is_timeline_visible {
+                            timeline.map(Arc::new)
+                        } else {
+                            None
+                        };
+                        if caught_up
+                            || (workspace.is_timeline_visible && workspace.timeline_data.is_none())
+                        {
+                            workspace.last_analytics_snapshot = None;
                             workspace.update_analytics_data_async(cx);
+                        } else {
+                            workspace.last_analytics_snapshot = Some((
+                                workspace.filter_result_revision,
+                                workspace.is_timeline_visible,
+                            ));
                         }
 
                         // Viewport anchor preservation (or bottom-follow during live ADB auto-scroll)
@@ -895,6 +1041,7 @@ impl LogAnalysisWorkspace {
             self.adb.is_device_selector_open,
             self.filter_edit_modal.is_open,
             self.bookmarks.is_note_modal_open,
+            self.is_tab_rename_modal_open,
             self.is_update_modal_open,
             self.bookmarks.is_drawer_open,
             self.is_command_palette_open,
@@ -915,6 +1062,10 @@ impl LogAnalysisWorkspace {
             }
             EscapeAction::CloseNoteModal => {
                 self.close_note_modal(cx);
+                true
+            }
+            EscapeAction::CloseTabRenameModal => {
+                self.close_tab_rename_modal(cx);
                 true
             }
             EscapeAction::CloseUpdateModal => {
@@ -949,11 +1100,12 @@ impl LogAnalysisWorkspace {
     }
 
     /// Returns `true` when any blocking modal dialog (`filter_edit_modal`, `note_modal`,
-    /// `command_palette`, or `update_modal`) is currently open.
+    /// `tab_rename_modal`, `command_palette`, or `update_modal`) is currently open.
     pub(crate) fn has_blocking_modal_open(&self) -> bool {
         is_blocking_modal_open(
             self.filter_edit_modal.is_open,
             self.bookmarks.is_note_modal_open,
+            self.is_tab_rename_modal_open,
             self.is_command_palette_open,
             self.is_update_modal_open,
         )
@@ -976,6 +1128,11 @@ impl LogAnalysisWorkspace {
                 .focus_handle
                 .is_focused(window)
             || self.note_input.read(cx).focus_handle.is_focused(window)
+            || self
+                .tab_rename_input
+                .read(cx)
+                .focus_handle
+                .is_focused(window)
             || self.find_input.read(cx).focus_handle.is_focused(window)
             || self.palette_input.read(cx).focus_handle.is_focused(window)
             || self
@@ -1040,6 +1197,7 @@ impl LogAnalysisWorkspace {
         match resolve_modal_key_layer(
             self.filter_edit_modal.is_open,
             self.bookmarks.is_note_modal_open,
+            self.is_tab_rename_modal_open,
             self.is_update_modal_open,
             self.is_command_palette_open,
             self.bookmarks.is_drawer_open,
@@ -1053,6 +1211,11 @@ impl LogAnalysisWorkspace {
             ModalKeyLayer::NoteEditModal => {
                 if key == "enter" {
                     self.save_bookmark_note(cx);
+                }
+            }
+            ModalKeyLayer::TabRenameModal => {
+                if key == "enter" {
+                    self.save_tab_rename(cx);
                 }
             }
             ModalKeyLayer::UpdateModal => {}
@@ -1210,22 +1373,18 @@ impl LogAnalysisWorkspace {
                         let cur = state.base_handle.offset();
                         let cur_x: f32 = cur.x.into();
                         let next_x = match key {
-                            "left" => {
-                                crate::components::log_view::clamp_horizontal_scroll_x(
-                                    cur_x + step,
-                                    max_x,
-                                )
-                            }
-                            "right" => {
-                                crate::components::log_view::clamp_horizontal_scroll_x(
-                                    cur_x - step,
-                                    max_x,
-                                )
-                            }
+                            "left" => crate::components::log_view::clamp_horizontal_scroll_x(
+                                cur_x + step,
+                                max_x,
+                            ),
+                            "right" => crate::components::log_view::clamp_horizontal_scroll_x(
+                                cur_x - step,
+                                max_x,
+                            ),
                             "home" => 0.0,
-                            "end" => {
-                                crate::components::log_view::clamp_horizontal_scroll_x(-max_x, max_x)
-                            }
+                            "end" => crate::components::log_view::clamp_horizontal_scroll_x(
+                                -max_x, max_x,
+                            ),
                             _ => cur_x,
                         };
                         let changed = (next_x - cur_x).abs() > 0.01;
@@ -1245,21 +1404,22 @@ impl LogAnalysisWorkspace {
     /// Refreshes the status line text based on current selection or system state
     pub fn refresh_status_line(&mut self, cx: &mut Context<Self>) {
         if let Some(source_idx) = self.selection.anchor_source_idx {
-            if self.log_source.is_some() {
+            if let Some(src) = self.log_source.clone() {
+                if self.handle_truncated_source_if_detected(&src, false, cx) {
+                    return;
+                }
                 let compiled = self.ensure_cached_stream_filters();
-                if let Some(src) = &self.log_source {
-                    if src.get_raw_line(source_idx).is_some() {
-                        self.status_text = resolve_status_line_for_selection(
-                            source_idx,
-                            self.selection.selected_row,
-                            src,
-                            self.filter_result.as_deref(),
-                            &compiled,
-                        )
-                        .into();
-                        cx.notify();
-                        return;
-                    }
+                if src.get_raw_line(source_idx).is_some() {
+                    self.status_text = resolve_status_line_for_selection(
+                        source_idx,
+                        self.selection.selected_row,
+                        &src,
+                        self.filter_result.as_deref(),
+                        &compiled,
+                    )
+                    .into();
+                    cx.notify();
+                    return;
                 }
             }
         }
@@ -1424,7 +1584,11 @@ impl LogAnalysisWorkspace {
         let bounds = self.recent_workspaces_scroll_handle.bounds();
         let track_top: f32 = bounds.origin.y.into();
         let track_height: f32 = bounds.size.height.into();
-        let max_scroll_y: f32 = self.recent_workspaces_scroll_handle.max_offset().height.into();
+        let max_scroll_y: f32 = self
+            .recent_workspaces_scroll_handle
+            .max_offset()
+            .height
+            .into();
         if track_height <= 0.0 || max_scroll_y <= 0.0 {
             return;
         }
@@ -1638,11 +1802,8 @@ impl LogAnalysisWorkspace {
         let row_h = crate::components::log_view::log_row_height_px(f32::from(self.font_size));
         let cur_y =
             crate::components::log_view::read_clamped_vertical_scroll_y(&self.scroll_handle);
-        let next_y = crate::components::log_view::compute_trimmed_scroll_y(
-            cur_y,
-            dropped_visible,
-            row_h,
-        );
+        let next_y =
+            crate::components::log_view::compute_trimmed_scroll_y(cur_y, dropped_visible, row_h);
         let state = self.scroll_handle.0.borrow();
         let cur = state.base_handle.offset();
         state.base_handle.set_offset(point(cur.x, px(next_y)));
@@ -1739,6 +1900,9 @@ impl LogAnalysisWorkspace {
             &mut self.has_auto_sampled_facets,
         );
         self.filter_result = None;
+        self.filter_result_revision = self.filter_result_revision.wrapping_add(1);
+        self.last_analytics_snapshot = None;
+        self.analytics_rows_mirror = None;
         self.heatmap_data = None;
         self.timeline_data = None;
         self.facet_tags.clear();
@@ -1758,6 +1922,11 @@ impl LogAnalysisWorkspace {
 
     /// Asynchronously recomputes heatmap density and EPS timeline data off the UI thread.
     pub(crate) fn update_analytics_data_async(&mut self, cx: &mut Context<Self>) {
+        if let Some(src_ref) = self.log_source.clone() {
+            if self.handle_truncated_source_if_detected(&src_ref, false, cx) {
+                return;
+            }
+        }
         self.spawn_and_apply_stream_analytics(cx);
     }
 
@@ -1768,6 +1937,9 @@ impl LogAnalysisWorkspace {
             if let (Some(src_ref), Some(filter_res)) =
                 (self.log_source.clone(), self.filter_result.clone())
             {
+                if self.handle_truncated_source_if_detected(&src_ref, false, cx) {
+                    return;
+                }
                 let source_gen = self.primary_source_gen;
                 let filter_gen = self.filter_cancel_gen.load(Ordering::SeqCst);
                 let analytics_gen = self.analytics_cancel_gen.load(Ordering::SeqCst);
@@ -1892,7 +2064,10 @@ pub fn format_byte_size(bytes: usize) -> String {
 /// Formats human-readable buffer memory footprint and storage backend label for an optional [`ActiveLogSource`].
 pub fn format_source_memory_display(source: Option<&ActiveLogSource>) -> (String, &'static str) {
     match source {
-        Some(ActiveLogSource::File(fb)) => (format_byte_size(fb.byte_size()), "MMap"),
+        Some(ActiveLogSource::File(fb)) => (
+            format_byte_size(fb.byte_size()),
+            if fb.is_heap_backed() { "Heap" } else { "MMap" },
+        ),
         Some(ActiveLogSource::Stream(sb)) => (format_byte_size(sb.line_count() * 128), "Heap"),
         Some(ActiveLogSource::Merged(mb)) => (format_byte_size(mb.line_count() * 128), "Merged"),
         None => ("0 MB".to_string(), "Idle"),
@@ -2421,8 +2596,14 @@ mod tests {
         let file_buf = FileLogBuffer::open(tmp_file.path()).unwrap();
         let file_src = ActiveLogSource::File(file_buf);
         let (file_mem, file_backend) = format_source_memory_display(Some(&file_src));
-        assert_eq!(file_backend, "MMap");
+        assert_eq!(file_backend, "Heap");
         assert!(file_mem.ends_with("KB"));
+
+        let mmap_buf = FileLogBuffer::open_mmap(tmp_file.path()).unwrap();
+        let mmap_src = ActiveLogSource::File(mmap_buf);
+        let (mmap_mem, mmap_backend) = format_source_memory_display(Some(&mmap_src));
+        assert_eq!(mmap_backend, "MMap");
+        assert!(mmap_mem.ends_with("KB"));
 
         let mut stream_buf = StreamLogBuffer::new(100, 10);
         stream_buf.append_chunk(vec!["line a".into(), "line b".into()]);
@@ -2520,51 +2701,59 @@ mod tests {
         use super::{resolve_modal_key_layer, ModalKeyLayer};
 
         assert_eq!(
-            resolve_modal_key_layer(false, false, false, false, false),
+            resolve_modal_key_layer(false, false, false, false, false, false),
             ModalKeyLayer::Workspace
         );
         assert_eq!(
-            resolve_modal_key_layer(false, false, false, false, true),
+            resolve_modal_key_layer(false, false, false, false, false, true),
             ModalKeyLayer::BookmarkDrawer
         );
         assert_eq!(
-            resolve_modal_key_layer(false, false, false, true, false),
+            resolve_modal_key_layer(false, false, false, false, true, false),
             ModalKeyLayer::CommandPalette
         );
         assert_eq!(
-            resolve_modal_key_layer(false, false, false, true, true),
+            resolve_modal_key_layer(false, false, false, false, true, true),
             ModalKeyLayer::CommandPalette
         );
         assert_eq!(
-            resolve_modal_key_layer(false, false, true, false, false),
+            resolve_modal_key_layer(false, false, false, true, false, false),
             ModalKeyLayer::UpdateModal
         );
         assert_eq!(
-            resolve_modal_key_layer(false, false, true, true, true),
+            resolve_modal_key_layer(false, false, false, true, true, true),
             ModalKeyLayer::UpdateModal
         );
         assert_eq!(
-            resolve_modal_key_layer(false, true, false, false, false),
+            resolve_modal_key_layer(false, false, true, false, false, false),
+            ModalKeyLayer::TabRenameModal
+        );
+        assert_eq!(
+            resolve_modal_key_layer(false, false, true, true, true, true),
+            ModalKeyLayer::TabRenameModal
+        );
+        assert_eq!(
+            resolve_modal_key_layer(false, true, false, false, false, false),
             ModalKeyLayer::NoteEditModal
         );
         assert_eq!(
-            resolve_modal_key_layer(false, true, false, false, true),
+            resolve_modal_key_layer(false, true, false, false, false, true),
             ModalKeyLayer::NoteEditModal
         );
         assert_eq!(
-            resolve_modal_key_layer(false, true, true, true, true),
+            resolve_modal_key_layer(false, true, true, true, true, true),
             ModalKeyLayer::NoteEditModal
         );
         assert_eq!(
-            resolve_modal_key_layer(true, false, false, false, false),
+            resolve_modal_key_layer(true, false, false, false, false, false),
             ModalKeyLayer::FilterEditModal
         );
         assert_eq!(
-            resolve_modal_key_layer(true, false, false, false, true),
+            resolve_modal_key_layer(true, false, false, false, false, true),
             ModalKeyLayer::FilterEditModal
         );
         assert_eq!(
-            resolve_modal_key_layer(true, true, true, true, true),
+            resolve_modal_key_layer(true, true, true, true, true, true),
             ModalKeyLayer::FilterEditModal
         );
     }
@@ -2575,19 +2764,26 @@ mod tests {
 
         for filter_open in [false, true] {
             for note_open in [false, true] {
-                for palette_open in [false, true] {
-                    for update_open in [false, true] {
-                        let expected = filter_open || note_open || palette_open || update_open;
-                        assert_eq!(
-                            is_blocking_modal_open(
-                                filter_open,
-                                note_open,
-                                palette_open,
-                                update_open
-                            ),
-                            expected,
-                            "mismatch for ({filter_open}, {note_open}, {palette_open}, {update_open})"
-                        );
+                for tab_rename_open in [false, true] {
+                    for palette_open in [false, true] {
+                        for update_open in [false, true] {
+                            let expected = filter_open
+                                || note_open
+                                || tab_rename_open
+                                || palette_open
+                                || update_open;
+                            assert_eq!(
+                                is_blocking_modal_open(
+                                    filter_open,
+                                    note_open,
+                                    tab_rename_open,
+                                    palette_open,
+                                    update_open
+                                ),
+                                expected,
+                                "mismatch for ({filter_open}, {note_open}, {tab_rename_open}, {palette_open}, {update_open})"
+                            );
+                        }
                     }
                 }
             }

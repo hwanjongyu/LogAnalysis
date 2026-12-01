@@ -1,6 +1,6 @@
-use std::sync::Arc;
 use gpui::*;
 use loganalysis_core::*;
+use std::sync::Arc;
 
 use super::LogAnalysisWorkspace;
 
@@ -16,13 +16,14 @@ impl LogAnalysisWorkspace {
             let bg_executor = cx.background_executor().clone();
             let mut async_cx = cx.clone();
             async move {
-                let dialog =
-                    crate::dialogs::resolve_dialog_for_display(dialog, &bg_executor).await;
+                let dialog = crate::dialogs::resolve_dialog_for_display(dialog, &bg_executor).await;
                 let files = dialog.pick_files().await;
                 if let Some(handles) = files {
                     if !handles.is_empty() {
-                        let paths: Vec<std::path::PathBuf> =
-                            handles.into_iter().map(|h| h.path().to_path_buf()).collect();
+                        let paths: Vec<std::path::PathBuf> = handles
+                            .into_iter()
+                            .map(|h| h.path().to_path_buf())
+                            .collect();
                         let _ = this.update(&mut async_cx, |workspace, cx| {
                             workspace.open_merged_files(&paths, cx);
                         });
@@ -43,7 +44,12 @@ impl LogAnalysisWorkspace {
         let paths_vec = paths.to_vec();
         let file_names: Vec<String> = paths
             .iter()
-            .map(|p| p.file_name().unwrap_or_default().to_string_lossy().to_string())
+            .map(|p| {
+                p.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string()
+            })
             .collect();
         let summary_name: SharedString =
             format!("Merged ({} files: {})", paths.len(), file_names.join(", ")).into();

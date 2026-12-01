@@ -1,5 +1,5 @@
-use std::collections::VecDeque;
 use loganalysis_core::{AdbDeviceInfo, LogcatStreamHandle};
+use std::collections::VecDeque;
 
 /// Controller managing ADB device discovery and streaming state.
 #[derive(Default)]
@@ -15,6 +15,7 @@ pub struct AdbController {
     pub is_paused: bool,
     pub auto_scroll: bool,
     pub unseen_live_lines: usize,
+    pub pending_resume_unseen_gen: Option<u64>,
     pub paused_buffer: VecDeque<Vec<String>>,
     pub paused_line_count: usize,
 }
@@ -42,6 +43,7 @@ impl AdbController {
     /// Clears the accumulated unseen live line counter (e.g., on follow resume or stream end).
     pub fn clear_unseen_live_lines(&mut self) {
         self.unseen_live_lines = 0;
+        self.pending_resume_unseen_gen = None;
     }
 
     /// Increments the unseen live line counter using saturating arithmetic.

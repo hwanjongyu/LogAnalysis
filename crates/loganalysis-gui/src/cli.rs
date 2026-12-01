@@ -74,18 +74,21 @@ mod tests {
         assert!(handle_cli_version_flag(vec!["--version".to_string()]));
         assert!(handle_cli_version_flag(vec!["-V".to_string()]));
         assert!(handle_cli_version_flag(vec!["-v".to_string()]));
-        assert!(handle_cli_version_flag(vec!["foo.txt".to_string(), "--version".to_string()]));
+        assert!(handle_cli_version_flag(vec![
+            "foo.txt".to_string(),
+            "--version".to_string()
+        ]));
         assert!(!handle_cli_version_flag(vec!["foo.txt".to_string()]));
         assert!(!handle_cli_version_flag(Vec::<String>::new()));
     }
 
     #[test]
     fn test_parse_cli_args_variants() {
-        assert_eq!(parse_cli_args(Vec::<String>::new()), CliAction::OpenPaths(vec![]));
         assert_eq!(
-            parse_cli_args(vec!["--help".into()]),
-            CliAction::PrintHelp
+            parse_cli_args(Vec::<String>::new()),
+            CliAction::OpenPaths(vec![])
         );
+        assert_eq!(parse_cli_args(vec!["--help".into()]), CliAction::PrintHelp);
         assert_eq!(parse_cli_args(vec!["-h".into()]), CliAction::PrintHelp);
         assert_eq!(
             parse_cli_args(vec!["--version".into()]),

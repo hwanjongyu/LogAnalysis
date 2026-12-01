@@ -1,8 +1,8 @@
 use gpui::*;
 use loganalysis_core::*;
 
-use crate::types::InputFocusTarget;
 use super::LogAnalysisWorkspace;
+use crate::types::InputFocusTarget;
 
 /// Locates the visible row index corresponding to `target_source_idx` via binary search
 /// over the monotonically sorted `visible_indices` slice (`O(log N)`).
@@ -22,13 +22,24 @@ impl LogAnalysisWorkspace {
             return;
         };
 
-        let (src_idx, line_text, severity) = if let (Some(filter_res), Some(source)) =
-            (&self.filter_result, &self.log_source)
-        {
+        let Some(source) = self.log_source.clone() else {
+            return;
+        };
+        if self.handle_truncated_source_if_detected(&source, false, cx) {
+            return;
+        }
+        let (src_idx, line_text, severity) = if let Some(filter_res) = &self.filter_result {
             if let Some(&idx) = filter_res.visible_indices.get(sel_row) {
-                let text = source.get_line(idx).map(|s| s.to_string()).unwrap_or_default();
+                let text = source
+                    .get_line(idx)
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
                 let raw = source.get_raw_line(idx);
-                let style = filter_res.visible_styles.get(sel_row).copied().unwrap_or_default();
+                let style = filter_res
+                    .visible_styles
+                    .get(sel_row)
+                    .copied()
+                    .unwrap_or_default();
                 let sev = detect_line_severity(raw, &style);
                 (idx, text, sev)
             } else {
@@ -57,7 +68,9 @@ impl LogAnalysisWorkspace {
         }
 
         let curr_src_idx = self.selection.anchor_source_idx.unwrap_or(0);
-        let next_idx = self.bookmarks.next_bookmark(curr_src_idx)
+        let next_idx = self
+            .bookmarks
+            .next_bookmark(curr_src_idx)
             .or_else(|| self.bookmarks.items().first().map(|b| b.source_idx));
 
         let Some(target_source_idx) = next_idx else {
@@ -99,7 +112,9 @@ impl LogAnalysisWorkspace {
         }
 
         let curr_src_idx = self.selection.anchor_source_idx.unwrap_or(usize::MAX);
-        let prev_idx = self.bookmarks.prev_bookmark(curr_src_idx)
+        let prev_idx = self
+            .bookmarks
+            .prev_bookmark(curr_src_idx)
             .or_else(|| self.bookmarks.items().last().map(|b| b.source_idx));
 
         let Some(target_source_idx) = prev_idx else {
@@ -153,9 +168,7 @@ impl LogAnalysisWorkspace {
             .as_ref()
             .map(|s| s.to_string())
             .unwrap_or_else(|| "incident_report".to_string());
-        let clean_name = file_name
-            .trim_end_matches(".log")
-            .trim_end_matches(".txt");
+        let clean_name = file_name.trim_end_matches(".log").trim_end_matches(".txt");
         let default_export_name = format!("{clean_name}_incident_report.html");
 
         let total_lines = self
@@ -178,16 +191,16 @@ impl LogAnalysisWorkspace {
             let bg_executor = cx.background_executor().clone();
             let mut async_cx = cx.clone();
             async move {
-                let dialog =
-                    crate::dialogs::resolve_dialog_for_display(dialog, &bg_executor).await;
+                let dialog = crate::dialogs::resolve_dialog_for_display(dialog, &bg_executor).await;
                 let file = dialog.save_file().await;
                 if let Some(handle) = file {
                     let path = handle.path().to_path_buf();
-                    let write_res = bg_executor
-                        .spawn(async move {
-                            export_html_report_to_path(&path, &options).map(|_| path)
-                        })
-                        .await;
+                    let write_res =
+                        bg_executor
+                            .spawn(async move {
+                                export_html_report_to_path(&path, &options).map(|_| path)
+                            })
+                            .await;
 
                     let _ = this.update(&mut async_cx, |workspace, cx| match write_res {
                         Ok(p) => {
@@ -219,6 +232,7 @@ impl LogAnalysisWorkspace {
             self.is_command_palette_open = false;
             self.bookmarks.is_note_modal_open = false;
             self.is_update_modal_open = false;
+            self.dismiss_tab_rename_modal_if_open();
             self.input_focus = InputFocusTarget::None;
         }
         cx.notify();
@@ -231,7 +245,11 @@ impl LogAnalysisWorkspace {
     }
 
     /// Jumps directly to a specific bookmarked source line index in the log viewport
-    pub fn jump_to_bookmark_source_idx(&mut self, target_source_idx: usize, cx: &mut Context<Self>) {
+    pub fn jump_to_bookmark_source_idx(
+        &mut self,
+        target_source_idx: usize,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(res) = &self.filter_result {
             if let Some(vis_row) =
                 find_visible_row_for_source_idx(&res.visible_indices, target_source_idx)
@@ -286,13 +304,25 @@ impl LogAnalysisWorkspace {
 
     /// Opens the note editor modal for a specific source line index
     pub fn open_note_modal_for_source_idx(&mut self, source_idx: usize, cx: &mut Context<Self>) {
+        if let Some(source) = self.log_source.clone() {
+            if self.handle_truncated_source_if_detected(&source, false, cx) {
+                return;
+            }
+        }
         let existing = self
             .bookmarks
             .get(source_idx)
             .and_then(|b| b.note.clone())
             .unwrap_or_default();
 
+        self.is_overflow_menu_open = false;
+        self.adb.is_device_selector_open = false;
+        self.is_command_palette_open = false;
         self.is_update_modal_open = false;
+        self.dismiss_tab_rename_modal_if_open();
+        if self.filter_edit_modal.is_open {
+            self.close_filter_modal(cx);
+        }
         self.note_input
             .update(cx, |input, cx| input.set_text(&existing, cx));
         self.bookmarks.note_editing_source_idx = Some(source_idx);

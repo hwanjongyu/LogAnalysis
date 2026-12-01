@@ -100,12 +100,18 @@ mod tests {
         assert_eq!(resolve_selected_source_idx(&visible, Some(1)), Some(25));
         assert_eq!(resolve_selected_source_idx(&visible, Some(2)), Some(42));
         assert_eq!(resolve_selected_source_idx(&visible, Some(3)), None);
-        assert_eq!(resolve_selected_source_idx(&visible, Some(usize::MAX)), None);
+        assert_eq!(
+            resolve_selected_source_idx(&visible, Some(usize::MAX)),
+            None
+        );
 
         // Stale selection cleared by trim must resolve to None
         let mut sel = SelectionModel::new();
         sel.select(3, 50);
         sel.shift_on_trim(5, 10);
-        assert_eq!(resolve_selected_source_idx(&visible, sel.selected_row), None);
+        assert_eq!(
+            resolve_selected_source_idx(&visible, sel.selected_row),
+            None
+        );
     }
 }

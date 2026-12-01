@@ -41,10 +41,8 @@ pub static THREADTIME_COLUMN_PARSER: ThreadtimeColumnParser = ThreadtimeColumnPa
 pub static BRIEF_COLUMN_PARSER: BriefColumnParser = BriefColumnParser;
 
 /// Default parser fallback chain evaluated by [`parse_column_line_auto`].
-pub static DEFAULT_COLUMN_PARSERS: [&dyn LogFormatParser; 2] = [
-    &THREADTIME_COLUMN_PARSER,
-    &BRIEF_COLUMN_PARSER,
-];
+pub static DEFAULT_COLUMN_PARSERS: [&dyn LogFormatParser; 2] =
+    [&THREADTIME_COLUMN_PARSER, &BRIEF_COLUMN_PARSER];
 
 #[inline]
 fn severity_from_level_char(lvl_char: char) -> LineSeverity {
@@ -415,7 +413,9 @@ mod tests {
 
         // Standard brief format with padded PID
         let line_pid = "E/AndroidRuntime( 1234): FATAL EXCEPTION: main";
-        let p_pid = BRIEF_COLUMN_PARSER.parse(line_pid).expect("parse brief with pid");
+        let p_pid = BRIEF_COLUMN_PARSER
+            .parse(line_pid)
+            .expect("parse brief with pid");
         assert_eq!(p_pid.time, None);
         assert_eq!(p_pid.pid, Some("1234"));
         assert_eq!(p_pid.tid, None);
@@ -426,7 +426,9 @@ mod tests {
 
         // Tag with spaces, warning severity, and compact PID
         let line_warn = "  W/Audio Flinger(42):   Buffer underrun: channel 0";
-        let p_warn = BRIEF_COLUMN_PARSER.parse(line_warn).expect("parse brief warning");
+        let p_warn = BRIEF_COLUMN_PARSER
+            .parse(line_warn)
+            .expect("parse brief warning");
         assert_eq!(p_warn.pid, Some("42"));
         assert_eq!(p_warn.level_char, Some('W'));
         assert_eq!(p_warn.level_severity, LineSeverity::Warning);
@@ -435,7 +437,9 @@ mod tests {
 
         // Fatal ('F') maps to LineSeverity::Error
         let line_fatal = "F/libc(999): Fatal signal 11";
-        let p_fatal = BRIEF_COLUMN_PARSER.parse(line_fatal).expect("parse brief fatal");
+        let p_fatal = BRIEF_COLUMN_PARSER
+            .parse(line_fatal)
+            .expect("parse brief fatal");
         assert_eq!(p_fatal.level_char, Some('F'));
         assert_eq!(p_fatal.level_severity, LineSeverity::Error);
         assert_eq!(p_fatal.pid, Some("999"));
@@ -443,7 +447,9 @@ mod tests {
 
         // Brief / tag-prefixed without PID (`V`, `D`, `I`)
         let line_no_pid = "I/ActivityManager: Start proc com.example";
-        let p_no_pid = BRIEF_COLUMN_PARSER.parse(line_no_pid).expect("parse brief without pid");
+        let p_no_pid = BRIEF_COLUMN_PARSER
+            .parse(line_no_pid)
+            .expect("parse brief without pid");
         assert_eq!(p_no_pid.time, None);
         assert_eq!(p_no_pid.pid, None);
         assert_eq!(p_no_pid.tid, None);
@@ -464,7 +470,9 @@ mod tests {
 
         // Verbose with empty message after colon
         let line_empty_msg = "V/Trace:   ";
-        let p_empty_msg = BRIEF_COLUMN_PARSER.parse(line_empty_msg).expect("parse brief empty msg");
+        let p_empty_msg = BRIEF_COLUMN_PARSER
+            .parse(line_empty_msg)
+            .expect("parse brief empty msg");
         assert_eq!(p_empty_msg.level_char, Some('V'));
         assert_eq!(p_empty_msg.tag, Some("Trace"));
         assert_eq!(p_empty_msg.message, "");
@@ -559,11 +567,8 @@ mod tests {
         let custom = PipeKeyValueParser;
         assert_eq!(custom.name(), "custom-pipe-kv");
 
-        let chain: [&dyn LogFormatParser; 3] = [
-            &custom,
-            &THREADTIME_COLUMN_PARSER,
-            &BRIEF_COLUMN_PARSER,
-        ];
+        let chain: [&dyn LogFormatParser; 3] =
+            [&custom, &THREADTIME_COLUMN_PARSER, &BRIEF_COLUMN_PARSER];
 
         // 1. Custom format matched first and returns zero-copy slices into input line
         let custom_line = "CUSTOM|12:34:56|W|AuthGate|Token nearing expiry";

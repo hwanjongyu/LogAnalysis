@@ -18,8 +18,7 @@ pub const MAX_FANCY_REPEAT_COUNT: usize = 256;
 pub fn has_excessive_bounded_repeat(expr: &fancy_regex::Expr) -> bool {
     match expr {
         fancy_regex::Expr::Repeat { child, lo, hi, .. } => {
-            if *lo > MAX_FANCY_REPEAT_COUNT || (*hi != usize::MAX && *hi > MAX_FANCY_REPEAT_COUNT)
-            {
+            if *lo > MAX_FANCY_REPEAT_COUNT || (*hi != usize::MAX && *hi > MAX_FANCY_REPEAT_COUNT) {
                 return true;
             }
             has_excessive_bounded_repeat(child)
@@ -48,7 +47,9 @@ enum RepeatState {
     None,
     /// Inside a small fixed-count outer repetition (`lo == hi && hi <= 16`) with cumulative
     /// bounded multiplier `mult <= 64`.
-    FixedOuter { mult: usize },
+    FixedOuter {
+        mult: usize,
+    },
     /// Inside a variable, unbounded, large, or variable-inner repetition; any further repeat (`hi > 1`) is rejected.
     Strict,
 }
@@ -170,10 +171,7 @@ impl RequiredLiteral {
 /// matching line according to the `fancy_regex::Expr` AST. Used as a pre-filter before running
 /// backtracking evaluation so guaranteed non-matches short-circuit in $O(n)$ time.
 fn extract_required_literals(expr: &fancy_regex::Expr, out: &mut Vec<RawRequiredLiteral>) {
-    fn flush_pending(
-        pending: &mut Option<(bool, Vec<u8>)>,
-        out: &mut Vec<RawRequiredLiteral>,
-    ) {
+    fn flush_pending(pending: &mut Option<(bool, Vec<u8>)>, out: &mut Vec<RawRequiredLiteral>) {
         if let Some((casei, bytes)) = pending.take() {
             if !bytes.is_empty() {
                 if casei {
@@ -387,9 +385,9 @@ impl CompiledMatcher {
                     return true;
                 }
                 let line_str = String::from_utf8_lossy(raw_line);
-                line_str
-                    .char_indices()
-                    .any(|(start, _)| find_unicode_ci_match_end(&line_str[start..], needle_lower).is_some())
+                line_str.char_indices().any(|(start, _)| {
+                    find_unicode_ci_match_end(&line_str[start..], needle_lower).is_some()
+                })
             }
             Self::StandardRegex(re) => re.is_match(raw_line),
             Self::FancyRegex {
@@ -1031,15 +1029,14 @@ mod tests {
 
     #[test]
     fn test_non_ascii_case_insensitive_literal_parity() {
-        use crate::filter::engine::{evaluate_and_style_line, evaluate_and_style_line_with_matcher};
+        use crate::filter::engine::{
+            evaluate_and_style_line, evaluate_and_style_line_with_matcher,
+        };
 
         for (needle, line) in [
             ("café", b"ERROR: CAF\xc3\x89 timeout".as_slice()),
             ("über", b"INFO: \xc3\x9cBER connected".as_slice()),
-            (
-                "пример",
-                "WARN: ПРИМЕР test".as_bytes(),
-            ),
+            ("пример", "WARN: ПРИМЕР test".as_bytes()),
         ] {
             let rule = FilterRule {
                 text: needle.to_string(),
@@ -1056,7 +1053,8 @@ mod tests {
             let prepared = vec![pf];
             let multi = MultiFilterMatcher::new(&prepared);
             let single = evaluate_and_style_line(line, &prepared, false, None);
-            let multi_res = evaluate_and_style_line_with_matcher(line, &prepared, &multi, false, None);
+            let multi_res =
+                evaluate_and_style_line_with_matcher(line, &prepared, &multi, false, None);
             assert!(single.2, "evaluate_and_style_line missed {needle}");
             assert_eq!(single, multi_res, "parity mismatch for {needle}");
         }

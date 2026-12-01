@@ -1,9 +1,9 @@
 use gpui::*;
 use loganalysis_core::*;
 
+use super::LogAnalysisWorkspace;
 use crate::selection::SelectionModel;
 use crate::types::InputFocusTarget;
-use super::LogAnalysisWorkspace;
 
 /// Snapshot of the currently selected log line across either the primary or secondary split pane.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,7 +125,12 @@ impl LogAnalysisWorkspace {
     }
 
     /// Selects a log row and updates status line attribution
-    pub fn select_log_row(&mut self, visible_idx: usize, source_idx: usize, cx: &mut Context<Self>) {
+    pub fn select_log_row(
+        &mut self,
+        visible_idx: usize,
+        source_idx: usize,
+        cx: &mut Context<Self>,
+    ) {
         self.pause_adb_auto_scroll_for_inspection();
         self.selection.select(visible_idx, source_idx);
         self.split_view.active_pane_is_secondary = false;
@@ -138,7 +143,12 @@ impl LogAnalysisWorkspace {
     }
 
     /// Selects a log row in the secondary pane and syncs primary pane if lockstep is enabled
-    pub fn select_secondary_log_row(&mut self, visible_idx: usize, source_idx: usize, cx: &mut Context<Self>) {
+    pub fn select_secondary_log_row(
+        &mut self,
+        visible_idx: usize,
+        source_idx: usize,
+        cx: &mut Context<Self>,
+    ) {
         self.secondary_selection.select(visible_idx, source_idx);
         self.split_view.active_pane_is_secondary = true;
         self.input_focus = InputFocusTarget::None;
@@ -548,6 +558,8 @@ mod tests {
         assert_eq!(diff_b, 2_500_000);
 
         let empty_sel = SelectionModel::new();
-        assert!(compute_delta_time_for_pane(&empty_sel, Some(&pane_b_res), Some(&pane_b_src)).is_none());
+        assert!(
+            compute_delta_time_for_pane(&empty_sel, Some(&pane_b_res), Some(&pane_b_src)).is_none()
+        );
     }
 }

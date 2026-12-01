@@ -1,10 +1,10 @@
+use crossbeam_channel::{bounded, unbounded};
+use loganalysis_core::{start_logcat_stream, stream_log_lines};
 use std::io::{self, BufReader, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use crossbeam_channel::{bounded, unbounded};
-use loganalysis_core::{start_logcat_stream, stream_log_lines};
 
 /// Deterministic signaling reader that notifies a Condvar when `notify_at_index` read begins.
 struct SignalingReader {
@@ -94,7 +94,10 @@ fn test_stress_sudden_eof_empty_stream() {
     let elapsed = start.elapsed();
 
     assert!(elapsed < max_latency(50));
-    assert!(rx.try_recv().is_err(), "Empty stream should produce no batches");
+    assert!(
+        rx.try_recv().is_err(),
+        "Empty stream should produce no batches"
+    );
 }
 
 #[test]
@@ -128,7 +131,10 @@ fn test_stress_sudden_eof_burst_multiline() {
     while let Ok(batch) = rx.try_recv() {
         total_lines += batch.len();
     }
-    assert_eq!(total_lines, 250, "All 250 lines must be delivered despite sudden EOF");
+    assert_eq!(
+        total_lines, 250,
+        "All 250 lines must be delivered despite sudden EOF"
+    );
 }
 
 // 2. Broken pipes and IO error boundaries
@@ -136,9 +142,7 @@ fn test_stress_sudden_eof_burst_multiline() {
 fn test_stress_broken_pipe_immediate() {
     let (tx, rx) = bounded(10);
     let stop_flag = Arc::new(AtomicBool::new(false));
-    let faulty_reader = MockFaultyReader::new(vec![
-        Err(io::ErrorKind::BrokenPipe),
-    ]);
+    let faulty_reader = MockFaultyReader::new(vec![Err(io::ErrorKind::BrokenPipe)]);
     let reader = BufReader::new(faulty_reader);
 
     let start = Instant::now();
@@ -164,7 +168,9 @@ fn test_stress_broken_pipe_after_data() {
     let elapsed = start.elapsed();
 
     assert!(elapsed < max_latency(50));
-    let batch = rx.try_recv().expect("Should deliver lines before broken pipe");
+    let batch = rx
+        .try_recv()
+        .expect("Should deliver lines before broken pipe");
     assert_eq!(batch, vec!["Valid line 1", "Valid line 2"]);
 }
 
@@ -177,10 +183,8 @@ fn test_stress_connection_reset_and_unexpected_eof() {
     ] {
         let (tx, _rx) = bounded(10);
         let stop_flag = Arc::new(AtomicBool::new(false));
-        let faulty_reader = MockFaultyReader::new(vec![
-            Ok(b"Line before error\n".to_vec()),
-            Err(error_kind),
-        ]);
+        let faulty_reader =
+            MockFaultyReader::new(vec![Ok(b"Line before error\n".to_vec()), Err(error_kind)]);
         let reader = BufReader::new(faulty_reader);
 
         let start = Instant::now();
@@ -211,7 +215,9 @@ fn test_stress_interrupted_eintr_resilience() {
 
     stream_log_lines(reader, tx, stop_flag);
 
-    let batch = rx.try_recv().expect("Should survive EINTR and receive line");
+    let batch = rx
+        .try_recv()
+        .expect("Should survive EINTR and receive line");
     assert_eq!(batch, vec!["Line survived EINTR"]);
 }
 
@@ -257,7 +263,10 @@ fn test_stress_channel_disconnect_while_blocked_on_saturated_channel() {
 
     // Wait deterministically until worker has saturated bounded(1) and started reading batch #2
     wait_until_ready(&signal);
-    assert!(rx.is_full(), "Channel must be saturated before disconnecting");
+    assert!(
+        rx.is_full(),
+        "Channel must be saturated before disconnecting"
+    );
 
     // Drop the receiver
     let start = Instant::now();
@@ -267,7 +276,10 @@ fn test_stress_channel_disconnect_while_blocked_on_saturated_channel() {
     let res = worker.join();
     let elapsed = start.elapsed();
 
-    assert!(res.is_ok(), "Worker must exit cleanly on channel disconnect");
+    assert!(
+        res.is_ok(),
+        "Worker must exit cleanly on channel disconnect"
+    );
     assert!(
         elapsed < max_latency(100),
         "Worker took too long to unblock after channel disconnect: {:?}",
@@ -298,7 +310,10 @@ fn test_stress_tail_flush_skips_when_stop_flag_set_on_saturated_channel() {
 
     // Channel should only have the original saturated item
     assert_eq!(rx.try_recv().unwrap(), vec!["saturate"]);
-    assert!(rx.try_recv().is_err(), "Residual lines must not have been sent");
+    assert!(
+        rx.try_recv().is_err(),
+        "Residual lines must not have been sent"
+    );
 }
 
 #[test]
@@ -369,7 +384,11 @@ fn test_stress_handle_drop_safety() {
         let start = Instant::now();
         drop(handle);
         let elapsed = start.elapsed();
-        assert!(elapsed < max_latency(50), "Drop should be fast: {:?}", elapsed);
+        assert!(
+            elapsed < max_latency(50),
+            "Drop should be fast: {:?}",
+            elapsed
+        );
         assert!(stop_flag.load(Ordering::SeqCst), "Drop must set stop flag");
     }
 }
@@ -505,7 +524,10 @@ fn test_stress_super_long_lines_chunking() {
     let mut total_chars = 0;
     while let Ok(batch) = rx.try_recv() {
         for line in batch {
-            assert!(line.len() <= 65536, "Chunk size exceeds MAX_STREAM_LINE_BYTES");
+            assert!(
+                line.len() <= 65536,
+                "Chunk size exceeds MAX_STREAM_LINE_BYTES"
+            );
             total_chars += line.len();
         }
     }
@@ -519,15 +541,15 @@ fn test_stress_binary_data_resilience() {
 
     // Invalid UTF-8 bytes with newlines
     let bad_bytes: Vec<u8> = vec![
-        0xFF, 0xFE, 0xFD, b'\n',
-        0x80, 0x81, 0x82, b'\r', b'\n',
-        0xC0, 0xAF, b'\n',
+        0xFF, 0xFE, 0xFD, b'\n', 0x80, 0x81, 0x82, b'\r', b'\n', 0xC0, 0xAF, b'\n',
     ];
     let reader = BufReader::new(&bad_bytes[..]);
 
     stream_log_lines(reader, tx, stop_flag);
 
-    let batch = rx.try_recv().expect("Binary lines should be lossy converted");
+    let batch = rx
+        .try_recv()
+        .expect("Binary lines should be lossy converted");
     assert_eq!(batch.len(), 3);
     for line in batch {
         assert!(!line.is_empty());

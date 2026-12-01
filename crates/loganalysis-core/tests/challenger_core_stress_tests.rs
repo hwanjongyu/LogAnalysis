@@ -378,10 +378,7 @@ fn test_challenge_2_adb_utf8_multiple_consecutive_chunk_boundaries() {
     }
     // Chunks 1, 2, 3 must start with '🔥'
     for (idx, line) in lines.iter().enumerate().take(4).skip(1) {
-        assert!(
-            line.starts_with('🔥'),
-            "Line {idx} should start with '🔥'"
-        );
+        assert!(line.starts_with('🔥'), "Line {idx} should start with '🔥'");
     }
 }
 
@@ -522,7 +519,8 @@ impl LogSource for ExtremeTimestampMockSource {
         }
     }
     fn get_line(&self, idx: usize) -> Option<Cow<'_, str>> {
-        self.get_raw_line(idx).map(|b| Cow::Borrowed(std::str::from_utf8(b).unwrap()))
+        self.get_raw_line(idx)
+            .map(|b| Cow::Borrowed(std::str::from_utf8(b).unwrap()))
     }
     fn get_timestamp_micros(&self, idx: usize) -> Option<i64> {
         self.timestamps.get(idx).copied().flatten()

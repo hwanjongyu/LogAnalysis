@@ -7,7 +7,8 @@ use tempfile::NamedTempFile;
 
 fn create_temp_logfile(content: &[u8]) -> NamedTempFile {
     let mut file = NamedTempFile::new().expect("Failed to create temp log file");
-    file.write_all(content).expect("Failed to write temp log file");
+    file.write_all(content)
+        .expect("Failed to write temp log file");
     file.flush().expect("Failed to flush temp log file");
     file
 }
@@ -58,11 +59,9 @@ fn test_adversarial_stress_massive_volume_60k_lines_crossing_rollover() {
     }
 
     let start = Instant::now();
-    let merged = MergedLogBuffer::open_multiple(&[
-        file1.path().to_path_buf(),
-        file2.path().to_path_buf(),
-    ])
-    .expect("open_multiple failed on 60k entries");
+    let merged =
+        MergedLogBuffer::open_multiple(&[file1.path().to_path_buf(), file2.path().to_path_buf()])
+            .expect("open_multiple failed on 60k entries");
     let elapsed = start.elapsed();
 
     assert_eq!(merged.line_count(), 60_000);
@@ -226,11 +225,9 @@ fn test_adversarial_multiline_traces_on_both_sides_of_midnight() {
     let f_dec = create_temp_logfile(dec_file_content);
     let f_jan = create_temp_logfile(jan_file_content);
 
-    let merged = MergedLogBuffer::open_multiple(&[
-        f_dec.path().to_path_buf(),
-        f_jan.path().to_path_buf(),
-    ])
-    .expect("merge ok");
+    let merged =
+        MergedLogBuffer::open_multiple(&[f_dec.path().to_path_buf(), f_jan.path().to_path_buf()])
+            .expect("merge ok");
     assert_eq!(merged.line_count(), 10);
 
     // Verify ordering and timestamp assignment
@@ -300,8 +297,9 @@ fn test_adversarial_eps_timeline_stress_and_bucket_distribution() {
     let f1 = create_temp_logfile(&file1_bytes);
     let f2 = create_temp_logfile(&file2_bytes);
 
-    let merged = MergedLogBuffer::open_multiple(&[f1.path().to_path_buf(), f2.path().to_path_buf()])
-        .expect("merged failed");
+    let merged =
+        MergedLogBuffer::open_multiple(&[f1.path().to_path_buf(), f2.path().to_path_buf()])
+            .expect("merged failed");
     assert_eq!(merged.line_count(), 300);
 
     let all_indices: Vec<usize> = (0..300).collect();
@@ -352,8 +350,7 @@ fn test_adversarial_consecutive_multi_year_rollovers() {
 01-01 00:00:01.000 Year 2 first line\n";
 
     let file = create_temp_logfile(content);
-    let merged =
-        MergedLogBuffer::open_multiple(&[file.path().to_path_buf()]).expect("open failed");
+    let merged = MergedLogBuffer::open_multiple(&[file.path().to_path_buf()]).expect("open failed");
     assert_eq!(merged.line_count(), 4);
 
     let ts0 = merged.get_line_timestamp_micros(0).unwrap();
@@ -380,8 +377,7 @@ fn test_adversarial_clock_jitter_does_not_falsely_trigger_rollover() {
 12-31 23:59:59.600 Thread A resumed\n";
 
     let file = create_temp_logfile(content);
-    let merged =
-        MergedLogBuffer::open_multiple(&[file.path().to_path_buf()]).expect("open failed");
+    let merged = MergedLogBuffer::open_multiple(&[file.path().to_path_buf()]).expect("open failed");
     assert_eq!(merged.line_count(), 3);
 
     // In sort_by:

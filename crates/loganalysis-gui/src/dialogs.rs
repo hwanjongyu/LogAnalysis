@@ -18,7 +18,9 @@ pub(crate) struct CustomX11WindowHandle(pub(crate) std::os::raw::c_ulong);
 
 #[cfg(target_os = "linux")]
 impl raw_window_handle::HasWindowHandle for CustomX11WindowHandle {
-    fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+    fn window_handle(
+        &self,
+    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
         let handle = raw_window_handle::XlibWindowHandle::new(self.0);
         let raw = raw_window_handle::RawWindowHandle::Xlib(handle);
         // SAFETY: `self.0` holds a live non-zero X11 window ID for the duration of the synchronous
@@ -29,7 +31,9 @@ impl raw_window_handle::HasWindowHandle for CustomX11WindowHandle {
 
 #[cfg(target_os = "linux")]
 impl raw_window_handle::HasDisplayHandle for CustomX11WindowHandle {
-    fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+    fn display_handle(
+        &self,
+    ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
         Err(raw_window_handle::HandleError::NotSupported)
     }
 }
@@ -92,11 +96,7 @@ pub fn parse_x11_window_id(raw: Option<&str>) -> Option<std::os::raw::c_ulong> {
 /// Intentionally does not read `$WINDOWID`, which belongs to the launching terminal emulator
 /// rather than the GPUI application window.
 pub fn get_active_x11_window_id() -> Option<std::os::raw::c_ulong> {
-    parse_x11_window_id(
-        std::env::var("LOGANALYSIS_X11_WINDOW_ID")
-            .ok()
-            .as_deref(),
-    )
+    parse_x11_window_id(std::env::var("LOGANALYSIS_X11_WINDOW_ID").ok().as_deref())
 }
 
 /// Returns `true` when GPUI's Linux backend is actively targeting Wayland
@@ -147,7 +147,10 @@ pub(crate) fn is_wayland_session() -> bool {
 ///   inside `CallWindowProcW` (`extern "system" fn` cannot unwind) when `rfd` calls `display_handle()`.
 ///   `SafeDialogParent` wraps the window to forward the Win32 `HWND` (`window_handle()`) while returning
 ///   a valid `WindowsDisplayHandle`.
-pub fn attach_dialog_parent(mut dialog: rfd::AsyncFileDialog, parent: Option<&Window>) -> rfd::AsyncFileDialog {
+pub fn attach_dialog_parent(
+    mut dialog: rfd::AsyncFileDialog,
+    parent: Option<&Window>,
+) -> rfd::AsyncFileDialog {
     #[cfg(target_os = "linux")]
     {
         if is_wayland_display_active() {
@@ -193,7 +196,10 @@ pub fn is_x11_session() -> bool {
 }
 
 /// Attaches an optional X11 window ID to an AsyncFileDialog via CustomX11WindowHandle.
-pub fn attach_dialog_x11_id(dialog: rfd::AsyncFileDialog, xid: Option<std::os::raw::c_ulong>) -> rfd::AsyncFileDialog {
+pub fn attach_dialog_x11_id(
+    dialog: rfd::AsyncFileDialog,
+    xid: Option<std::os::raw::c_ulong>,
+) -> rfd::AsyncFileDialog {
     #[cfg(target_os = "linux")]
     {
         let mut dialog = dialog;
@@ -336,7 +342,9 @@ mod tests {
     fn test_custom_x11_window_handle_raw_types() {
         use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawWindowHandle};
         let handle = CustomX11WindowHandle(0x3200004);
-        let win = handle.window_handle().expect("Window handle should succeed");
+        let win = handle
+            .window_handle()
+            .expect("Window handle should succeed");
         match win.as_raw() {
             RawWindowHandle::Xlib(xlib) => {
                 assert_eq!(xlib.window, 0x3200004);
@@ -450,7 +458,10 @@ mod tests {
         assert_eq!(parse_x11_window_id(Some("-42")), None);
         assert_eq!(parse_x11_window_id(Some("123456")), Some(123_456));
         assert_eq!(parse_x11_window_id(Some(" 4194305 ")), Some(4_194_305));
-        assert_eq!(parse_x11_window_id(Some("  0x03200004  ")), Some(0x0320_0004));
+        assert_eq!(
+            parse_x11_window_id(Some("  0x03200004  ")),
+            Some(0x0320_0004)
+        );
         assert_eq!(parse_x11_window_id(Some("0XDEADBEEF")), Some(0xDEAD_BEEF));
 
         // Env var precedence checks: terminal emulator window ID must be ignored
@@ -530,10 +541,8 @@ mod tests {
         let _ = prepare_dialog_with_parent(build_open_log_dialog_base(), None);
         let _ = prepare_dialog_with_parent(build_save_filters_dialog_base(), None);
         let _ = prepare_dialog_with_parent(build_load_filters_dialog_base(), None);
-        let _ = prepare_dialog_with_parent(
-            build_export_html_report_dialog_base("incident.html"),
-            None,
-        );
+        let _ =
+            prepare_dialog_with_parent(build_export_html_report_dialog_base("incident.html"), None);
 
         // 2. Wayland env via WAYLAND_DISPLAY with ZED_HEADLESS unset
         std::env::set_var("WAYLAND_DISPLAY", "wayland-0");
@@ -544,10 +553,8 @@ mod tests {
         let _ = prepare_dialog_with_parent(build_open_log_dialog_base(), None);
         let _ = prepare_dialog_with_parent(build_save_filters_dialog_base(), None);
         let _ = prepare_dialog_with_parent(build_load_filters_dialog_base(), None);
-        let _ = prepare_dialog_with_parent(
-            build_export_html_report_dialog_base("incident.html"),
-            None,
-        );
+        let _ =
+            prepare_dialog_with_parent(build_export_html_report_dialog_base("incident.html"), None);
 
         // 3. Forced X11 / XWayland with WAYLAND_DISPLAY unset & XDG_SESSION_TYPE=wayland
         std::env::remove_var("WAYLAND_DISPLAY");

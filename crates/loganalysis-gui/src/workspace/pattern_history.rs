@@ -831,7 +831,9 @@ mod tests {
         let lock = Mutex::new(());
         let gen = AtomicU64::new(2);
         let save_path = dir.path().join("guarded.json");
-        assert!(!save_pattern_history_serialized_with(&loaded, &save_path, 1, &lock, &gen).unwrap());
+        assert!(
+            !save_pattern_history_serialized_with(&loaded, &save_path, 1, &lock, &gen).unwrap()
+        );
         assert!(!save_path.exists());
         assert!(save_pattern_history_serialized_with(&loaded, &save_path, 2, &lock, &gen).unwrap());
         assert!(save_path.exists());

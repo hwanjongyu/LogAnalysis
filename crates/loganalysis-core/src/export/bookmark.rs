@@ -1,5 +1,5 @@
-use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 use crate::filter::heatmap::LineSeverity;
 
@@ -27,12 +27,7 @@ impl BookmarkManager {
     }
 
     /// Toggles a bookmark at `source_idx`. Returns `true` if added, `false` if removed.
-    pub fn toggle(
-        &mut self,
-        source_idx: usize,
-        text: String,
-        severity: LineSeverity,
-    ) -> bool {
+    pub fn toggle(&mut self, source_idx: usize, text: String, severity: LineSeverity) -> bool {
         if self.index_set.contains(&source_idx) {
             self.remove(source_idx);
             false
