@@ -272,6 +272,38 @@ pub fn parse_logcat_column_line<'a>(line: &'a str) -> ParsedColumnLine<'a> {
         .unwrap_or_else(|| unstructured_column_line(line))
 }
 
+/// Computes the top 7 tag facets by fast-sampling up to 25,000 lines from `source`.
+/// Returns an empty vector immediately if an mmap-backed source has been truncated on disk.
+pub fn compute_facet_tags(source: &dyn super::LogSource) -> Vec<(String, usize)> {
+    if source.is_truncated_on_disk() {
+        return Vec::new();
+    }
+    let total = source.line_count();
+    if total == 0 {
+        return Vec::new();
+    }
+
+    let sample_limit = total.min(25_000);
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+
+    for i in 0..sample_limit {
+        if let Some(line) = source.get_line(i) {
+            let parsed = parse_column_line_auto(&line);
+            if let Some(tag) = parsed.tag {
+                let tag_trimmed = tag.trim();
+                if !tag_trimmed.is_empty() && tag_trimmed.len() <= 32 {
+                    *counts.entry(tag_trimmed.to_string()).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+
+    let mut sorted: Vec<(String, usize)> = counts.into_iter().collect();
+    sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    sorted.truncate(7);
+    sorted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -685,5 +717,80 @@ mod tests {
 
         let no_space_after_us = "11-06 18:00:00.123456789 1000 2000 I Tag: msg";
         assert!(THREADTIME_COLUMN_PARSER.parse(no_space_after_us).is_none());
+    }
+
+    #[test]
+    fn test_compute_facet_tags_ranking_tiebreak_cap_and_truncation_guard() {
+        use crate::buffer::{FileLogBuffer, LogSource, StreamLogBuffer};
+        use std::io::Write;
+        use tempfile::NamedTempFile;
+
+        // 1. StreamLogBuffer via &dyn LogSource: top-7 cap, tie-break, >32-byte tag skipped, brief+threadtime
+        let mut stream = StreamLogBuffer::new(100, 10);
+        let long_tag = "T".repeat(33);
+        stream.append_chunk(vec![
+            "01-01 10:00:00.000 1 1 E Alpha: msg".to_string(),
+            "01-01 10:00:00.001 1 1 E Alpha: msg2".to_string(),
+            "01-01 10:00:00.002 1 1 E Alpha: msg3".to_string(),
+            "W/Beta(42): brief warning".to_string(),
+            "W/Beta(42): brief warning 2".to_string(),
+            "01-01 10:00:00.003 1 1 I Gamma: g1".to_string(),
+            "01-01 10:00:00.004 1 1 I Delta: d1".to_string(),
+            "01-01 10:00:00.005 1 1 I Epsilon: e1".to_string(),
+            "01-01 10:00:00.006 1 1 I Zeta: z1".to_string(),
+            "01-01 10:00:00.007 1 1 I Eta: eta1".to_string(),
+            "01-01 10:00:00.008 1 1 I Theta: theta1".to_string(),
+            format!("01-01 10:00:00.009 1 1 I {long_tag}: skipped"),
+            "unstructured line without tag".to_string(),
+        ]);
+        let stream_dyn: &dyn LogSource = &stream;
+        let facets = compute_facet_tags(stream_dyn);
+        assert_eq!(facets.len(), 7);
+        assert_eq!(facets[0], ("Alpha".to_string(), 3));
+        assert_eq!(facets[1], ("Beta".to_string(), 2));
+        // Ties at count 1 break lexicographically: Delta, Epsilon, Eta, Gamma, Theta (Zeta excluded by top-7 cap)
+        assert_eq!(
+            facets[2..],
+            [
+                ("Delta".to_string(), 1),
+                ("Epsilon".to_string(), 1),
+                ("Eta".to_string(), 1),
+                ("Gamma".to_string(), 1),
+                ("Theta".to_string(), 1),
+            ]
+        );
+        assert!(!facets.iter().any(|(t, _)| t == &long_tag));
+
+        // 2. Empty StreamLogBuffer returns empty
+        let empty = StreamLogBuffer::new(10, 2);
+        assert!(compute_facet_tags(&empty).is_empty());
+
+        // 3. Healthy FileLogBuffer & #[cfg(unix)] truncated mmap guard
+        let mut tmp = NamedTempFile::new().expect("create temp");
+        writeln!(tmp, "01-01 10:00:00.000 100 100 E MmapTag: hello world").unwrap();
+        tmp.flush().unwrap();
+        let mmap_buf = FileLogBuffer::open_mmap(tmp.path()).expect("open_mmap");
+        let mmap_dyn: &dyn LogSource = &mmap_buf;
+        assert_eq!(
+            compute_facet_tags(mmap_dyn),
+            vec![("MmapTag".to_string(), 1)]
+        );
+        #[cfg(unix)]
+        {
+            tmp.as_file().set_len(4).unwrap();
+            tmp.as_file().sync_all().unwrap();
+            assert!(compute_facet_tags(mmap_dyn).is_empty());
+        }
+
+        // 4. Heap-backed FileLogBuffer via &dyn LogSource & exact 32-byte tag boundary
+        let mut heap_tmp = NamedTempFile::new().expect("create heap temp");
+        let exact_32_tag = "B".repeat(32);
+        let over_32_tag = "C".repeat(33);
+        writeln!(heap_tmp, "01-01 10:00:00.000 100 100 I {exact_32_tag}: ok").unwrap();
+        writeln!(heap_tmp, "01-01 10:00:00.001 100 100 I {over_32_tag}: skip").unwrap();
+        heap_tmp.flush().unwrap();
+        let heap_buf = FileLogBuffer::open_heap(heap_tmp.path()).expect("open_heap");
+        let heap_dyn: &dyn LogSource = &heap_buf;
+        assert_eq!(compute_facet_tags(heap_dyn), vec![(exact_32_tag, 1)]);
     }
 }

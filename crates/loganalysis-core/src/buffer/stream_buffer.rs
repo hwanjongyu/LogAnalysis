@@ -280,6 +280,26 @@ impl LogSource for StreamLogBuffer {
         }
         Some(ts)
     }
+
+    #[inline]
+    fn max_line_len(&self) -> usize {
+        self.max_line_len
+    }
+
+    #[inline]
+    fn storage_backend_label(&self) -> &'static str {
+        "Heap"
+    }
+
+    #[inline]
+    fn total_trimmed(&self) -> usize {
+        self.total_trimmed
+    }
+
+    #[inline]
+    fn head_trimmed_since(&self, prev_total_trimmed: usize) -> usize {
+        self.total_trimmed.saturating_sub(prev_total_trimmed)
+    }
 }
 
 /// Inner buffer type wrapped by [`SharedStreamBuffer`].

@@ -1,102 +1,12 @@
 use gpui::*;
 use loganalysis_core::*;
-use std::fs::OpenOptions;
 
+use super::persistence::{global_filter_save_registry, write_file_atomically, PathSaveSlot};
 use super::LogAnalysisWorkspace;
 use crate::types::{DropPosition, FilterEditState, InputFocusTarget};
 
 pub const MAX_FILTER_PROFILE_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_FILTER_TAB_NAME_CHARS: usize = 64;
-
-static TEMP_FILE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Per-path serialization slot preventing concurrent writes to the same file while
-/// allowing independent save destinations to complete without cancelling one another.
-pub(crate) struct PathSaveSlot {
-    lock: std::sync::Mutex<()>,
-    latest_gen: std::sync::atomic::AtomicU64,
-}
-
-impl PathSaveSlot {
-    fn new() -> Self {
-        Self {
-            lock: std::sync::Mutex::new(()),
-            latest_gen: std::sync::atomic::AtomicU64::new(0),
-        }
-    }
-}
-
-/// Process-wide registry mapping lexically normalized destination paths to [`PathSaveSlot`]s.
-#[derive(Default)]
-pub(crate) struct FilterProfileSaveRegistry {
-    slots: std::sync::Mutex<
-        std::collections::HashMap<std::path::PathBuf, std::sync::Arc<PathSaveSlot>>,
-    >,
-}
-
-/// Purely lexical path normalization safe for UI-thread execution (`[INV-02-B]`):
-/// prepends `std::env::current_dir()` only when relative and collapses `.` / `..` components
-/// without performing any filesystem I/O or `canonicalize()`.
-pub(crate) fn normalize_save_key(path: &std::path::Path) -> std::path::PathBuf {
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
-    } else if let Ok(cwd) = std::env::current_dir() {
-        cwd.join(path)
-    } else {
-        path.to_path_buf()
-    };
-
-    let mut normalized = std::path::PathBuf::new();
-    for comp in abs.components() {
-        match comp {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => match normalized.components().next_back() {
-                Some(std::path::Component::Normal(_)) => {
-                    normalized.pop();
-                }
-                Some(std::path::Component::RootDir | std::path::Component::Prefix(_)) => {}
-                _ => normalized.push(comp),
-            },
-            other => normalized.push(other),
-        }
-    }
-    normalized
-}
-
-impl FilterProfileSaveRegistry {
-    /// Returns the per-path slot and advances its monotonic save generation.
-    pub(crate) fn next_generation_for(
-        &self,
-        path: &std::path::Path,
-    ) -> (std::sync::Arc<PathSaveSlot>, u64) {
-        let key = normalize_save_key(path);
-        let mut map = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() > 64 {
-            map.retain(|existing_key, slot| {
-                existing_key == &key
-                    || std::sync::Arc::strong_count(slot) > 1
-                    || slot.lock.try_lock().is_err()
-            });
-        }
-        let slot = map
-            .entry(key)
-            .or_insert_with(|| std::sync::Arc::new(PathSaveSlot::new()))
-            .clone();
-        drop(map);
-        let save_gen = slot
-            .latest_gen
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            + 1;
-        (slot, save_gen)
-    }
-}
-
-static FILTER_PROFILE_SAVE_REGISTRY: std::sync::OnceLock<FilterProfileSaveRegistry> =
-    std::sync::OnceLock::new();
-
-pub(crate) fn global_filter_save_registry() -> &'static FilterProfileSaveRegistry {
-    FILTER_PROFILE_SAVE_REGISTRY.get_or_init(FilterProfileSaveRegistry::default)
-}
 
 /// Serializes writes targeting the same normalized path and skips superseded saves (`Ok(false)`).
 pub(crate) fn save_filters_serialized_with(
@@ -105,11 +15,7 @@ pub(crate) fn save_filters_serialized_with(
     save_gen: u64,
     slot: &PathSaveSlot,
 ) -> std::io::Result<bool> {
-    let _guard = slot.lock.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.latest_gen.load(std::sync::atomic::Ordering::SeqCst) != save_gen {
-        return Ok(false);
-    }
-    write_file_atomically(path, json_bytes).map(|()| true)
+    slot.save_if_current(path, save_gen, |p| write_file_atomically(p, json_bytes))
 }
 
 /// Validates and trims a filter tab name, rejecting empty/whitespace and names exceeding 64 chars.
@@ -137,90 +43,9 @@ pub(crate) fn should_mark_profile_clean(
     current_edit_gen == snapshot_edit_gen && current_load_gen == snapshot_load_gen
 }
 
-/// Builds a unique hidden temporary file path adjacent to `target` for crash-safe atomic writes.
-pub fn build_unique_temp_path(target: &std::path::Path) -> std::path::PathBuf {
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("temp");
-    let pid = std::process::id();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = TEMP_FILE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let unique_nanos = nanos.wrapping_add(seq as u128);
-    target.with_file_name(format!(".{file_name}.{pid}.{unique_nanos}.tmp"))
-}
-
-/// Atomically replaces `to` with `from` across platforms (including Windows where `std::fs::rename`
-/// fails if the destination file already exists unless `MOVEFILE_REPLACE_EXISTING` is passed).
-pub fn atomic_replace_file(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn MoveFileExW(
-                lpExistingFileName: *const u16,
-                lpNewFileName: *const u16,
-                dwFlags: u32,
-            ) -> i32;
-        }
-        let from_wide: Vec<u16> = from
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let to_wide: Vec<u16> = to
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        // SAFETY: `from_wide` and `to_wide` are valid null-terminated UTF-16 `Vec<u16>` buffers
-        // that remain alive and unmutated across the synchronous Win32 `MoveFileExW` call.
-        let res = unsafe {
-            MoveFileExW(
-                from_wide.as_ptr(),
-                to_wide.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING,
-            )
-        };
-        if res == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        std::fs::rename(from, to)
-    }
-}
-
 /// Reads a filter profile JSON file up to `MAX_FILTER_PROFILE_BYTES` to prevent OOM on oversized files.
 pub fn read_filter_profile_bounded(path: &std::path::Path) -> std::io::Result<String> {
-    use std::io::Read;
-    let file = std::fs::File::open(path)?;
-    let meta_len = file.metadata()?.len();
-    if meta_len > MAX_FILTER_PROFILE_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "Filter profile exceeds maximum size ({meta_len} > {MAX_FILTER_PROFILE_BYTES} bytes)"
-            ),
-        ));
-    }
-    let mut bytes = Vec::with_capacity((meta_len as usize).min(1024 * 1024));
-    file.take(MAX_FILTER_PROFILE_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_FILTER_PROFILE_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("Filter profile exceeds maximum size ({MAX_FILTER_PROFILE_BYTES} bytes)"),
-        ));
-    }
-    String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    super::persistence::read_to_string_bounded(path, MAX_FILTER_PROFILE_BYTES as usize)
 }
 
 /// Validates a filter rule pattern before saving.
@@ -271,56 +96,6 @@ pub(crate) fn apply_imported_filter_tabs(
     }
     loganalysis_core::deduplicate_filter_tab_ids(&mut tabs);
     Ok(tabs)
-}
-
-/// Atomically writes `bytes` to `path` via a unique adjacent temporary file (`O_EXCL` + `0o600` on Unix),
-/// creating missing parent directories and removing temp artifacts on failure.
-pub(crate) fn write_file_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-
-    const MAX_TEMP_ATTEMPTS: usize = 8;
-    let mut last_err = None;
-    for _ in 0..MAX_TEMP_ATTEMPTS {
-        let tmp_path = build_unique_temp_path(path);
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        match opts.open(&tmp_path) {
-            Ok(mut file) => {
-                let res = file
-                    .write_all(bytes)
-                    .and_then(|_| file.flush())
-                    .and_then(|_| {
-                        drop(file);
-                        atomic_replace_file(&tmp_path, path)
-                    });
-                if res.is_err() {
-                    let _ = std::fs::remove_file(&tmp_path);
-                }
-                return res;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                last_err = Some(e);
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Err(last_err.unwrap_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "Failed to create unique temporary file after bounded attempts",
-        )
-    }))
 }
 
 /// Marks all filter tabs as having unsaved edits (`modified = true`).
@@ -1329,21 +1104,9 @@ impl LogAnalysisWorkspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        atomic_replace_file, build_unique_temp_path, read_filter_profile_bounded,
-        validate_filter_pattern, validate_modal_hex_field, MAX_FILTER_PROFILE_BYTES,
+        read_filter_profile_bounded, validate_filter_pattern, validate_modal_hex_field,
+        MAX_FILTER_PROFILE_BYTES,
     };
-
-    #[test]
-    fn test_build_unique_temp_path() {
-        let target = std::path::Path::new("/tmp/filters.json");
-        let p1 = build_unique_temp_path(target);
-        let p2 = build_unique_temp_path(target);
-        assert_ne!(p1, p2);
-        assert_eq!(p1.parent(), target.parent());
-        let name = p1.file_name().unwrap().to_string_lossy();
-        assert!(name.starts_with(".filters.json."));
-        assert!(name.ends_with(".tmp"));
-    }
 
     #[test]
     fn test_read_filter_profile_bounded() {
@@ -1358,24 +1121,6 @@ mod tests {
         file.set_len(MAX_FILTER_PROFILE_BYTES + 1).unwrap();
         let err = read_filter_profile_bounded(&oversized_path).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-    }
-
-    #[test]
-    fn test_atomic_replace_file_overwrites_existing() {
-        let dir = tempfile::TempDir::new().expect("create temp dir");
-        let target = dir.path().join("atomic_replace_target.json");
-        let tmp1 = build_unique_temp_path(&target);
-        let tmp2 = build_unique_temp_path(&target);
-
-        std::fs::write(&tmp1, b"first").unwrap();
-        atomic_replace_file(&tmp1, &target).unwrap();
-        assert!(!tmp1.exists());
-        assert_eq!(std::fs::read(&target).unwrap(), b"first");
-
-        std::fs::write(&tmp2, b"second").unwrap();
-        atomic_replace_file(&tmp2, &target).unwrap();
-        assert!(!tmp2.exists());
-        assert_eq!(std::fs::read(&target).unwrap(), b"second");
     }
 
     #[test]
@@ -2048,146 +1793,35 @@ mod tests {
     }
 
     #[test]
-    fn test_per_path_save_coordinator_independent_paths_and_same_path_supersede() {
-        use super::{normalize_save_key, save_filters_serialized_with, FilterProfileSaveRegistry};
-        use std::sync::{Arc, Barrier};
+    fn test_save_filters_serialized_with_registry() {
+        use super::save_filters_serialized_with;
+        use crate::workspace::persistence::{normalize_save_key, PathSaveRegistry};
 
         let dir = tempfile::TempDir::new().expect("create temp dir");
         let path_a = dir.path().join("a.json");
         let path_a_dot = dir.path().join(".").join("a.json");
-        let path_b = dir.path().join("b.json");
-
         assert_eq!(normalize_save_key(&path_a), normalize_save_key(&path_a_dot));
-        assert_ne!(normalize_save_key(&path_a), normalize_save_key(&path_b));
 
-        let registry = FilterProfileSaveRegistry::default();
-        let (slot_a, gen_a1) = registry.next_generation_for(&path_a);
-        let (slot_b, gen_b1) = registry.next_generation_for(&path_b);
-        assert_eq!(gen_a1, 1);
-        assert_eq!(gen_b1, 1);
-        assert!(!Arc::ptr_eq(&slot_a, &slot_b));
+        let registry = PathSaveRegistry::new();
+        let (slot_stale, gen_stale) = registry.next_generation_for(&path_a);
+        let (slot_fresh, gen_fresh) = registry.next_generation_for(&path_a_dot);
 
-        // Independent paths run concurrently and BOTH succeed (neither cancels the other).
-        let barrier = Arc::new(Barrier::new(2));
-        let (res_a, res_b) = std::thread::scope(|s| {
-            let ba = Arc::clone(&barrier);
-            let pa = path_a.clone();
-            let sa = Arc::clone(&slot_a);
-            let h_a = s.spawn(move || {
-                ba.wait();
-                save_filters_serialized_with(&pa, br#"{"tab":"A"}"#, gen_a1, &sa)
-            });
+        assert!(!save_filters_serialized_with(
+            &path_a,
+            br#"{"tab":"STALE"}"#,
+            gen_stale,
+            &slot_stale
+        )
+        .unwrap());
+        assert!(!path_a.exists());
 
-            let bb = Arc::clone(&barrier);
-            let pb = path_b.clone();
-            let sb = Arc::clone(&slot_b);
-            let h_b = s.spawn(move || {
-                bb.wait();
-                save_filters_serialized_with(&pb, br#"{"tab":"B"}"#, gen_b1, &sb)
-            });
-
-            (h_a.join().unwrap(), h_b.join().unwrap())
-        });
-        assert!(res_a.unwrap());
-        assert!(res_b.unwrap());
-        assert_eq!(std::fs::read(&path_a).unwrap(), br#"{"tab":"A"}"#);
-        assert_eq!(std::fs::read(&path_b).unwrap(), br#"{"tab":"B"}"#);
-
-        // Lexical alias dir/./a.json resolves to the SAME slot and supersedes stale gen on dir/a.json.
-        let (slot_a_stale, gen_stale) = registry.next_generation_for(&path_a);
-        let (slot_a_fresh, gen_fresh) = registry.next_generation_for(&path_a_dot);
-        assert!(Arc::ptr_eq(&slot_a, &slot_a_stale));
-        assert!(Arc::ptr_eq(&slot_a_stale, &slot_a_fresh));
-        assert_eq!(gen_stale, 2);
-        assert_eq!(gen_fresh, 3);
-
-        let stale_ok =
-            save_filters_serialized_with(&path_a, br#"{"tab":"STALE"}"#, gen_stale, &slot_a_stale)
-                .unwrap();
-        assert!(!stale_ok, "superseded generation on same path must abort");
-        assert_eq!(std::fs::read(&path_a).unwrap(), br#"{"tab":"A"}"#);
-
-        let fresh_ok = save_filters_serialized_with(
+        assert!(save_filters_serialized_with(
             &path_a_dot,
             br#"{"tab":"FRESH"}"#,
             gen_fresh,
-            &slot_a_fresh,
+            &slot_fresh
         )
-        .unwrap();
-        assert!(fresh_ok);
+        .unwrap());
         assert_eq!(std::fs::read(&path_a).unwrap(), br#"{"tab":"FRESH"}"#);
-    }
-
-    #[test]
-    fn test_write_file_atomically_permissions_cleanup_and_create_new_symlink_safety() {
-        use super::write_file_atomically;
-
-        let dir = tempfile::TempDir::new().expect("create temp dir");
-        let target = dir.path().join("nested").join("profile.json");
-
-        write_file_atomically(&target, br#"{"v":1}"#).expect("atomic write v1");
-        assert_eq!(std::fs::read(&target).unwrap(), br#"{"v":1}"#);
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
-            assert_eq!(
-                mode, 0o600,
-                "atomic target file must have 0o600 permissions"
-            );
-        }
-
-        // Overwrite existing target cleanly
-        write_file_atomically(&target, br#"{"v":2}"#).expect("atomic overwrite v2");
-        assert_eq!(std::fs::read(&target).unwrap(), br#"{"v":2}"#);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
-        }
-
-        // No leftover .tmp files in target parent directory
-        let nested_entries: Vec<_> = std::fs::read_dir(target.parent().unwrap())
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
-            .collect();
-        assert!(nested_entries.is_empty(), "leftover tmp files found");
-
-        // Error during replace (target is an existing directory) removes temp artifact
-        let dir_target = dir.path().join("existing_dir");
-        std::fs::create_dir(&dir_target).unwrap();
-        assert!(write_file_atomically(&dir_target, b"should_fail").is_err());
-        let root_tmp_entries: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
-            .collect();
-        assert!(
-            root_tmp_entries.is_empty(),
-            "temp file must be removed on atomic write failure"
-        );
-
-        // Verify O_EXCL / create_new(true) never follows a pre-planted symlink
-        #[cfg(unix)]
-        {
-            let secret = dir.path().join("secret_outside.txt");
-            std::fs::write(&secret, b"UNTOUCHED").unwrap();
-            let preplanted_tmp = dir.path().join(".colliding.tmp");
-            std::os::unix::fs::symlink(&secret, &preplanted_tmp).unwrap();
-
-            let mut opts = std::fs::OpenOptions::new();
-            opts.write(true).create_new(true);
-            let open_res = opts.open(&preplanted_tmp);
-            assert!(
-                open_res
-                    .as_ref()
-                    .is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists),
-                "create_new(true) must reject pre-planted symlink with AlreadyExists"
-            );
-            assert_eq!(std::fs::read(&secret).unwrap(), b"UNTOUCHED");
-        }
     }
 }

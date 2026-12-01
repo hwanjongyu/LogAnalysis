@@ -374,7 +374,7 @@ pub(crate) fn export_html_report_to_path(
     options: &HtmlReportOptions,
 ) -> std::io::Result<()> {
     let html_content = generate_html_report(options);
-    crate::workspace::filters::write_file_atomically(path, html_content.as_bytes())
+    super::persistence::write_file_atomically(path, html_content.as_bytes())
 }
 
 #[cfg(test)]

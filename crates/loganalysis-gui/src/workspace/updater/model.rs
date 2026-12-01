@@ -1,17 +1,13 @@
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use gpui::*;
 use serde::{Deserialize, Serialize};
 
-use super::filters::write_file_atomically;
-use super::pattern_history::read_to_string_bounded;
-use super::recent_files::config_file_path;
-use super::LogAnalysisWorkspace;
-use crate::types::InputFocusTarget;
+use crate::workspace::persistence::{
+    global_update_settings_save_registry, read_to_string_bounded, write_file_atomically,
+    PathSaveRegistry,
+};
+use crate::workspace::recent_files::config_file_path;
 
 /// Current on-disk schema version for `update_settings.json`.
 pub const UPDATE_SETTINGS_VERSION: u32 = 1;
@@ -29,8 +25,6 @@ pub const STARTUP_CHECK_TIMEOUT_SECS: u64 = 5;
 pub const MANUAL_CHECK_TIMEOUT_SECS: u64 = 8;
 /// Maximum byte length allowed for a validated release URL.
 pub const MAX_RELEASE_URL_BYTES: usize = 512;
-/// Maximum bytes drained from the non-API fallback `GET` response body.
-const MAX_FALLBACK_BODY_DRAIN_BYTES: usize = 16 * 1024;
 
 /// Primary GitHub REST API endpoint for the latest published release.
 pub const GITHUB_API_LATEST_URL: &str =
@@ -39,9 +33,6 @@ pub const GITHUB_API_LATEST_URL: &str =
 pub const GITHUB_WEB_LATEST_URL: &str = "https://github.com/hwanjongyu/LogAnalysis/releases/latest";
 /// Strict URL prefix allowlist for release pages opened in the OS browser.
 pub const ALLOWED_RELEASE_URL_PREFIX: &str = "https://github.com/hwanjongyu/LogAnalysis/releases";
-
-static UPDATE_SETTINGS_SAVE_LOCK: Mutex<()> = Mutex::new(());
-static UPDATE_SETTINGS_SAVE_GEN: AtomicU64 = AtomicU64::new(0);
 
 fn default_schema_version() -> u32 {
     UPDATE_SETTINGS_VERSION
@@ -570,7 +561,7 @@ pub fn resolve_check_outcome_from_304(
     Ok(classify_release_against_current(cached, current_version))
 }
 
-fn classify_release_against_current(
+pub(super) fn classify_release_against_current(
     release: ReleaseInfo,
     current_version: &str,
 ) -> UpdateCheckState {
@@ -599,6 +590,18 @@ fn sanitize_assets(assets: Vec<ReleaseAsset>) -> Vec<ReleaseAsset> {
 fn sanitize_published_at(raw: Option<&str>) -> Option<String> {
     let trimmed = raw?.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+pub(super) fn sanitize_header_value(raw: Option<&str>, max_len: usize) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > max_len
+        || !trimmed.bytes().all(|b| (0x20..=0x7e).contains(&b))
+    {
         None
     } else {
         Some(trimmed.to_string())
@@ -759,6 +762,9 @@ pub fn load_update_settings_from_path(path: &Path) -> UpdateSettings {
         return UpdateSettings::default();
     };
 
+    if settings.version != 0 && settings.version != UPDATE_SETTINGS_VERSION {
+        return UpdateSettings::default();
+    }
     if settings.version == 0 {
         settings.version = UPDATE_SETTINGS_VERSION;
     }
@@ -786,258 +792,32 @@ pub fn save_update_settings_to_path(path: &Path, settings: &UpdateSettings) -> s
     write_file_atomically(path, &bytes)
 }
 
-fn save_update_settings_serialized_with(
+pub(super) fn save_update_settings_serialized_with(
     snapshot: &UpdateSettings,
     path: &Path,
     save_gen: u64,
-    lock: &Mutex<()>,
-    current_gen: &AtomicU64,
+    registry: &PathSaveRegistry,
 ) -> std::io::Result<bool> {
-    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    if current_gen.load(Ordering::SeqCst) != save_gen {
-        return Ok(false);
-    }
-    save_update_settings_to_path(path, snapshot)?;
-    Ok(true)
+    registry.save_if_current(path, save_gen, |p| {
+        save_update_settings_to_path(p, snapshot)
+    })
 }
 
-fn save_update_settings_serialized(snapshot: &UpdateSettings, save_gen: u64) {
-    let Some(path) = update_settings_path() else {
-        return;
-    };
+pub(super) fn save_update_settings_serialized(
+    snapshot: &UpdateSettings,
+    path: &Path,
+    save_gen: u64,
+) {
     if let Err(err) = save_update_settings_serialized_with(
         snapshot,
-        &path,
+        path,
         save_gen,
-        &UPDATE_SETTINGS_SAVE_LOCK,
-        &UPDATE_SETTINGS_SAVE_GEN,
+        global_update_settings_save_registry(),
     ) {
         crate::logging::log_event(
             "UPDATE",
             &format!("Failed to persist update_settings.json: {err}"),
         );
-    }
-}
-
-fn build_ureq_agent(timeout: Duration, max_redirects: u32) -> Result<ureq::Agent, UpdateError> {
-    let cert_result = rustls_native_certs::load_native_certs();
-    let certs: Vec<ureq::tls::Certificate<'static>> = cert_result
-        .certs
-        .into_iter()
-        .map(|c| ureq::tls::Certificate::from_der(c.as_ref()).to_owned())
-        .collect();
-    if certs.is_empty() {
-        return Err(UpdateError::TlsUnavailable);
-    }
-
-    let crypto = Arc::new(rustls::crypto::ring::default_provider());
-    let tls_config = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::Rustls)
-        .root_certs(ureq::tls::RootCerts::Specific(Arc::new(certs)))
-        .unversioned_rustls_crypto_provider(crypto)
-        .build();
-
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .http_status_as_error(false)
-        .https_only(true)
-        .max_redirects(max_redirects)
-        .tls_config(tls_config)
-        .build();
-
-    Ok(config.into())
-}
-
-fn sanitize_header_value(raw: Option<&str>, max_len: usize) -> Option<String> {
-    let trimmed = raw?.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > max_len
-        || !trimmed.bytes().all(|b| (0x20..=0x7e).contains(&b))
-    {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
-}
-
-fn read_bounded_body(
-    response: &mut ureq::http::Response<ureq::Body>,
-    max_bytes: usize,
-) -> Result<Vec<u8>, UpdateError> {
-    let mut buf = Vec::new();
-    response
-        .body_mut()
-        .as_reader()
-        .take((max_bytes + 1) as u64)
-        .read_to_end(&mut buf)
-        .map_err(|e| UpdateError::Network(e.to_string()))?;
-    if buf.len() > max_bytes {
-        return Err(UpdateError::ResponseTooLarge);
-    }
-    Ok(buf)
-}
-
-fn fetch_fallback_redirect_release(
-    timeout: Duration,
-    user_agent: &str,
-) -> Result<ReleaseInfo, UpdateError> {
-    let agent = build_ureq_agent(timeout, 0)?;
-
-    let head_resp = agent
-        .head(GITHUB_WEB_LATEST_URL)
-        .header("User-Agent", user_agent)
-        .call()
-        .map_err(|e| UpdateError::Network(e.to_string()))?;
-
-    let head_status = head_resp.status().as_u16();
-    let head_location = head_resp
-        .headers()
-        .get("location")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-
-    if matches!(head_status, 301 | 302 | 303 | 307 | 308) {
-        if let Some(loc) = head_location {
-            return parse_redirect_location_release(&loc);
-        }
-    }
-
-    if head_status != 405 && head_location.is_some() {
-        return Err(UpdateError::HttpStatus(head_status));
-    }
-
-    let mut get_resp = agent
-        .get(GITHUB_WEB_LATEST_URL)
-        .header("User-Agent", user_agent)
-        .call()
-        .map_err(|e| UpdateError::Network(e.to_string()))?;
-
-    let get_status = get_resp.status().as_u16();
-    let get_location = get_resp
-        .headers()
-        .get("location")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-
-    // Drain at most 16 KiB cleanly before dropping the body.
-    let mut drain_buf = [0u8; 4096];
-    let mut reader = get_resp
-        .body_mut()
-        .as_reader()
-        .take(MAX_FALLBACK_BODY_DRAIN_BYTES as u64);
-    while matches!(reader.read(&mut drain_buf), Ok(n) if n > 0) {}
-
-    if !matches!(get_status, 301 | 302 | 303 | 307 | 308) {
-        return Err(UpdateError::HttpStatus(get_status));
-    }
-    let Some(loc) = get_location else {
-        return Err(UpdateError::MissingRedirectLocation);
-    };
-    parse_redirect_location_release(&loc)
-}
-
-/// Applies the result of a fallback release lookup while preserving richer cached API data/ETag.
-pub fn apply_fallback_release_to_settings(
-    settings: &mut UpdateSettings,
-    fallback_release: ReleaseInfo,
-    current_version: &str,
-    now_epoch_secs: u64,
-) -> UpdateCheckState {
-    settings.last_checked_epoch_secs = Some(now_epoch_secs);
-
-    let effective_release = match settings.cached_latest_release.as_ref() {
-        Some(existing)
-            if parse_semver_core(&existing.tag_name)
-                == parse_semver_core(&fallback_release.tag_name)
-                && (existing.body.is_some() || !existing.assets.is_empty()) =>
-        {
-            existing.clone()
-        }
-        _ => {
-            settings.cached_latest_release = Some(fallback_release.clone());
-            fallback_release
-        }
-    };
-
-    classify_release_against_current(effective_release, current_version)
-}
-
-/// Executes a blocking GitHub latest-release check (must run inside a background executor).
-pub fn check_github_latest_release(
-    mut settings: UpdateSettings,
-    current_version: &str,
-    timeout: Duration,
-    now_epoch_secs: u64,
-) -> Result<(UpdateSettings, UpdateCheckState), UpdateError> {
-    let user_agent = format!("LogAnalysis/{current_version}");
-    let agent = build_ureq_agent(timeout, 0)?;
-    let conditional_etag = build_conditional_etag(&settings).map(str::to_string);
-    let mut current_url = GITHUB_API_LATEST_URL.to_string();
-    let mut redirect_hop = 0usize;
-
-    loop {
-        let mut req = agent
-            .get(&current_url)
-            .header("User-Agent", &user_agent)
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28");
-
-        if let Some(etag) = conditional_etag.as_deref() {
-            req = req.header("If-None-Match", etag);
-        }
-
-        let mut response = req
-            .call()
-            .map_err(|e| UpdateError::Network(e.to_string()))?;
-        let status = response.status().as_u16();
-
-        match status {
-            200 => {
-                let new_etag = sanitize_header_value(
-                    response.headers().get("etag").and_then(|v| v.to_str().ok()),
-                    256,
-                );
-                let bytes = read_bounded_body(&mut response, MAX_GITHUB_RESPONSE_BYTES)?;
-                let release = parse_github_release_json(&bytes)?;
-                settings.last_checked_epoch_secs = Some(now_epoch_secs);
-                settings.etag = new_etag;
-                settings.cached_latest_release = Some(release.clone());
-                let state = classify_release_against_current(release, current_version);
-                return Ok((settings, state));
-            }
-            304 => {
-                let state =
-                    resolve_check_outcome_from_304(&mut settings, current_version, now_epoch_secs)?;
-                return Ok((settings, state));
-            }
-            403 | 429 => {
-                let fallback_release = fetch_fallback_redirect_release(timeout, &user_agent)?;
-                let state = apply_fallback_release_to_settings(
-                    &mut settings,
-                    fallback_release,
-                    current_version,
-                    now_epoch_secs,
-                );
-                return Ok((settings, state));
-            }
-            301 | 302 | 303 | 307 | 308 => {
-                let location = response
-                    .headers()
-                    .get("location")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_string);
-                drop(response);
-                if redirect_hop >= 5 {
-                    return Err(UpdateError::HttpStatus(status));
-                }
-                let Some(loc) = location else {
-                    return Err(UpdateError::MissingRedirectLocation);
-                };
-                current_url = validate_github_api_redirect_url(&loc)?;
-                redirect_hop += 1;
-            }
-            code => return Err(UpdateError::HttpStatus(code)),
-        }
     }
 }
 
@@ -1072,310 +852,21 @@ pub fn merge_check_outcome_into_settings(live: &mut UpdateSettings, checked: Upd
     live.cached_latest_release = checked.cached_latest_release;
 }
 
-impl LogAnalysisWorkspace {
-    /// Loads `update_settings.json` asynchronously and performs a throttled silent startup check.
-    pub fn load_update_settings_and_maybe_check_async(&mut self, cx: &mut Context<Self>) {
-        let bg_executor = cx.background_executor().clone();
-        let Some(settings_path) = update_settings_path() else {
-            self.update_settings_loaded = true;
-            return;
-        };
-
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let loaded = bg_executor
-                .spawn(async move { load_update_settings_from_path(&settings_path) })
-                .await;
-
-            let now_secs = current_epoch_secs();
-            let mut next_check: Option<(u64, UpdateSettings)> = None;
-
-            let _ = this.update(cx, |workspace, cx| {
-                let had_user_edits = workspace.update_settings_user_edit_gen > 0;
-                let live_cache_was_empty =
-                    workspace.update_settings.last_checked_epoch_secs.is_none()
-                        && workspace.update_settings.etag.is_none()
-                        && workspace.update_settings.cached_latest_release.is_none();
-                let loaded_had_cache = loaded.last_checked_epoch_secs.is_some()
-                    || loaded.etag.is_some()
-                    || loaded.cached_latest_release.is_some();
-
-                merge_loaded_update_settings(
-                    &mut workspace.update_settings,
-                    loaded,
-                    workspace.update_settings_user_edit_gen,
-                );
-                workspace.update_settings_loaded = true;
-
-                if workspace.update_check_gen == 0 {
-                    if let Some(cached) = workspace.update_settings.cached_latest_release.clone() {
-                        if is_newer_version(&cached.tag_name, env!("CARGO_PKG_VERSION")) {
-                            workspace.update_check_state =
-                                UpdateCheckState::UpdateAvailable(cached);
-                        }
-                    }
-
-                    if should_run_auto_check(&workspace.update_settings, now_secs) {
-                        let check_gen = next_update_check_gen(&mut workspace.update_check_gen);
-                        next_check = Some((check_gen, workspace.update_settings.clone()));
-                    }
-                }
-
-                if had_user_edits && live_cache_was_empty && loaded_had_cache {
-                    workspace.persist_update_settings_async(cx);
-                }
-
-                cx.notify();
-            });
-
-            let Some((check_gen, settings_snapshot)) = next_check else {
-                return;
-            };
-
-            let check_result = bg_executor
-                .spawn(async move {
-                    check_github_latest_release(
-                        settings_snapshot,
-                        env!("CARGO_PKG_VERSION"),
-                        Duration::from_secs(STARTUP_CHECK_TIMEOUT_SECS),
-                        current_epoch_secs(),
-                    )
-                })
-                .await;
-
-            let _ = this.update(cx, |workspace, cx| {
-                if !is_update_check_current(workspace.update_check_gen, check_gen) {
-                    return;
-                }
-                match check_result {
-                    Ok((outcome_settings, new_state)) => {
-                        merge_check_outcome_into_settings(
-                            &mut workspace.update_settings,
-                            outcome_settings,
-                        );
-                        workspace.update_check_state = new_state;
-                        workspace.persist_update_settings_async(cx);
-                        cx.notify();
-                    }
-                    Err(err) => {
-                        // Silent background failure rule: never surface error modal/state on startup.
-                        crate::logging::log_event(
-                            "UPDATE",
-                            &format!("Background update check skipped: {err}"),
-                        );
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Triggers an immediate manual update check, bypassing the 24-hour throttle.
-    pub fn check_for_updates_manual(&mut self, cx: &mut Context<Self>) {
-        if !should_start_manual_update_check(&self.update_check_state) {
-            cx.notify();
-            return;
-        }
-        let check_gen = next_update_check_gen(&mut self.update_check_gen);
-        let settings_snapshot = self.update_settings.clone();
-        self.update_check_state = UpdateCheckState::Checking;
-        cx.notify();
-
-        let bg_executor = cx.background_executor().clone();
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let check_result = bg_executor
-                .spawn(async move {
-                    check_github_latest_release(
-                        settings_snapshot,
-                        env!("CARGO_PKG_VERSION"),
-                        Duration::from_secs(MANUAL_CHECK_TIMEOUT_SECS),
-                        current_epoch_secs(),
-                    )
-                })
-                .await;
-
-            let _ = this.update(cx, |workspace, cx| {
-                if !is_update_check_current(workspace.update_check_gen, check_gen) {
-                    return;
-                }
-                match check_result {
-                    Ok((outcome_settings, new_state)) => {
-                        merge_check_outcome_into_settings(
-                            &mut workspace.update_settings,
-                            outcome_settings,
-                        );
-                        workspace.update_check_state = new_state;
-                        workspace.persist_update_settings_async(cx);
-                    }
-                    Err(err) => {
-                        crate::logging::log_event(
-                            "UPDATE",
-                            &format!("Manual update check failed: {err}"),
-                        );
-                        workspace.update_check_state = UpdateCheckState::Error(err.to_string());
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn prepare_update_modal_open(&mut self, cx: &mut Context<Self>) {
-        self.is_overflow_menu_open = false;
-        self.adb.is_device_selector_open = false;
-        self.is_command_palette_open = false;
-        self.bookmarks.is_drawer_open = false;
-        self.bookmarks.is_note_modal_open = false;
-        self.dismiss_tab_rename_modal_if_open();
-        if self.filter_edit_modal.is_open {
-            self.close_filter_modal(cx);
-        }
-        self.input_focus = InputFocusTarget::None;
-        self.is_update_modal_open = true;
-        self.update_notes_scroll_handle
-            .set_offset(point(px(0.0), px(0.0)));
-    }
-
-    /// Opens the Software Update modal, dismissing mutually exclusive popovers/modals.
-    pub fn open_update_modal(&mut self, cx: &mut Context<Self>) {
-        self.prepare_update_modal_open(cx);
-        if matches!(self.update_check_state, UpdateCheckState::Idle) {
-            self.check_for_updates_manual(cx);
-        } else {
-            cx.notify();
-        }
-    }
-
-    /// Opens the Software Update modal and immediately runs a manual GitHub check.
-    pub fn open_update_modal_and_check(&mut self, cx: &mut Context<Self>) {
-        self.prepare_update_modal_open(cx);
-        self.check_for_updates_manual(cx);
-    }
-
-    /// Closes the Software Update modal.
-    pub fn close_update_modal(&mut self, cx: &mut Context<Self>) {
-        if self.is_update_modal_open {
-            self.is_update_modal_open = false;
-            cx.notify();
-        }
-    }
-
-    /// Toggles automatic startup update checks and persists `update_settings.json` asynchronously.
-    pub fn toggle_auto_check_updates(&mut self, cx: &mut Context<Self>) {
-        self.update_settings.auto_check_updates = !self.update_settings.auto_check_updates;
-        self.update_settings_user_edit_gen = self.update_settings_user_edit_gen.wrapping_add(1);
-        let enabled = self.update_settings.auto_check_updates;
-        self.status_text = if enabled {
-            "Auto-check for updates on startup: ON".into()
-        } else {
-            "Auto-check for updates on startup: OFF".into()
-        };
-        self.persist_update_settings_async(cx);
-        cx.notify();
-    }
-
-    /// Marks the currently available release version as skipped and persists the preference.
-    pub fn skip_available_update_version(&mut self, cx: &mut Context<Self>) {
-        let tag = match &self.update_check_state {
-            UpdateCheckState::UpdateAvailable(info) => Some(info.tag_name.clone()),
-            _ => None,
-        };
-        let Some(tag) = tag else {
-            return;
-        };
-        self.update_settings.skipped_version = Some(tag.clone());
-        self.update_settings_user_edit_gen = self.update_settings_user_edit_gen.wrapping_add(1);
-        let display = format_display_tag(&tag);
-        self.status_text = format!("Skipped update notification for {display}").into();
-        self.persist_update_settings_async(cx);
-        self.is_update_modal_open = false;
-        cx.notify();
-    }
-
-    /// Validates the release URL against the strict GitHub allowlist and opens it in the OS browser.
-    pub fn open_verified_release_page(&mut self, cx: &mut Context<Self>) {
-        let candidate_url = match &self.update_check_state {
-            UpdateCheckState::UpdateAvailable(info) => Some(info.html_url.clone()),
-            UpdateCheckState::UpToDate {
-                release: Some(info),
-                ..
-            } => Some(info.html_url.clone()),
-            _ => self
-                .update_settings
-                .cached_latest_release
-                .as_ref()
-                .map(|r| r.html_url.clone()),
-        };
-
-        let Some(raw_url) = candidate_url else {
-            return;
-        };
-
-        let validated_url = match validate_release_url(&raw_url) {
-            Ok(u) => u,
-            Err(err) => {
-                crate::logging::log_event("UPDATE", &err.to_string());
-                self.update_check_state = UpdateCheckState::Error(err.to_string());
-                cx.notify();
-                return;
-            }
-        };
-
-        let bg_executor = cx.background_executor().clone();
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let launch_res = bg_executor
-                .spawn(async move { open::that_detached(&validated_url) })
-                .await;
-
-            if let Err(err) = launch_res {
-                let msg = UpdateError::BrowserLaunch(err.to_string()).to_string();
-                crate::logging::log_event("UPDATE", &msg);
-                let _ = this.update(cx, |workspace, cx| {
-                    workspace.status_text = msg.clone().into();
-                    workspace.update_check_state = UpdateCheckState::Error(msg);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    fn persist_update_settings_async(&self, cx: &mut Context<Self>) {
-        let snapshot = self.update_settings.clone();
-        let save_gen = UPDATE_SETTINGS_SAVE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-        let bg_executor = cx.background_executor().clone();
-        bg_executor
-            .spawn(async move {
-                save_update_settings_serialized(&snapshot, save_gen);
-            })
-            .detach();
-    }
-}
-
-/// Returns `true` when a manual update check should start a new HTTP request
-/// rather than coalescing into an already-active manual check.
-#[inline]
-pub(crate) fn should_start_manual_update_check(state: &UpdateCheckState) -> bool {
-    !matches!(state, UpdateCheckState::Checking)
-}
-
 #[cfg(test)]
 mod tests {
-    // Explicit imports: `super::*` would pull in `gpui::test`, shadowing the std `#[test]` attribute.
+    use super::super::client::apply_fallback_release_to_settings;
     use super::{
-        apply_fallback_release_to_settings, build_conditional_etag, format_published_date,
-        is_newer_version, is_update_check_current, load_update_settings_from_path,
-        merge_check_outcome_into_settings, merge_loaded_update_settings, next_update_check_gen,
-        parse_github_release_json, parse_redirect_location_release, parse_semver_core,
-        parse_sha256_sums, platform_asset_name, resolve_check_outcome_from_304,
-        sanitize_header_value, sanitize_release_notes, save_update_settings_serialized_with,
-        save_update_settings_to_path, should_run_auto_check, validate_github_api_redirect_url,
-        validate_release_url, ReleaseInfo, SemVerCore, UpdateCheckState, UpdateError,
-        UpdateSettings, MAX_GITHUB_RESPONSE_BYTES, MAX_RELEASE_NOTES_CHARS, MAX_RELEASE_URL_BYTES,
-        MAX_UPDATE_SETTINGS_BYTES, UPDATE_CHECK_INTERVAL_SECS, UPDATE_SETTINGS_VERSION,
+        build_conditional_etag, format_published_date, is_newer_version, is_update_check_current,
+        load_update_settings_from_path, merge_check_outcome_into_settings,
+        merge_loaded_update_settings, next_update_check_gen, parse_github_release_json,
+        parse_redirect_location_release, parse_semver_core, parse_sha256_sums, platform_asset_name,
+        resolve_check_outcome_from_304, sanitize_header_value, sanitize_release_notes,
+        save_update_settings_serialized_with, save_update_settings_to_path, should_run_auto_check,
+        validate_github_api_redirect_url, validate_release_url, PathSaveRegistry, ReleaseInfo,
+        SemVerCore, UpdateCheckState, UpdateError, UpdateSettings, MAX_GITHUB_RESPONSE_BYTES,
+        MAX_RELEASE_NOTES_CHARS, MAX_RELEASE_URL_BYTES, MAX_UPDATE_SETTINGS_BYTES,
+        UPDATE_CHECK_INTERVAL_SECS, UPDATE_SETTINGS_VERSION,
     };
-    use std::sync::atomic::AtomicU64;
-    use std::sync::Mutex;
     use tempfile::TempDir;
 
     #[test]
@@ -1780,16 +1271,40 @@ mod tests {
         assert_eq!(sanitized.cached_latest_release, None);
         assert_eq!(sanitized.etag, None);
 
-        // Serialized save generation guard skips stale save generations
-        let lock = Mutex::new(());
-        let current_gen = AtomicU64::new(2);
+        // Serialized save generation guard skips stale save generations via PathSaveRegistry
+        let registry = PathSaveRegistry::new();
+        let (_slot_stale, stale_gen) = registry.next_generation_for(&path);
+        let (_slot_fresh, fresh_gen) = registry.next_generation_for(&path);
         let stale =
-            save_update_settings_serialized_with(&settings, &path, 1, &lock, &current_gen).unwrap();
+            save_update_settings_serialized_with(&settings, &path, stale_gen, &registry).unwrap();
         assert!(!stale);
 
         let fresh =
-            save_update_settings_serialized_with(&settings, &path, 2, &lock, &current_gen).unwrap();
+            save_update_settings_serialized_with(&settings, &path, fresh_gen, &registry).unwrap();
         assert!(fresh);
+
+        // Schema version bounds: 0 normalizes to UPDATE_SETTINGS_VERSION (1); 99 returns default
+        let v0_json = serde_json::json!({
+            "version": 0,
+            "auto_check_updates": false,
+            "skipped_version": "v0.2.5"
+        });
+        std::fs::write(&path, serde_json::to_vec(&v0_json).unwrap()).unwrap();
+        let loaded_v0 = load_update_settings_from_path(&path);
+        assert_eq!(loaded_v0.version, UPDATE_SETTINGS_VERSION);
+        assert!(!loaded_v0.auto_check_updates);
+        assert_eq!(loaded_v0.skipped_version.as_deref(), Some("v0.2.5"));
+
+        let v99_json = serde_json::json!({
+            "version": 99,
+            "auto_check_updates": false,
+            "skipped_version": "v9.9.9"
+        });
+        std::fs::write(&path, serde_json::to_vec(&v99_json).unwrap()).unwrap();
+        assert_eq!(
+            load_update_settings_from_path(&path),
+            UpdateSettings::default()
+        );
     }
 
     #[test]
@@ -1970,34 +1485,6 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *./LogAnalysis-
         assert_eq!(live_before_http.last_checked_epoch_secs, Some(3000));
         assert_eq!(live_before_http.etag.as_deref(), Some("\"new-etag\""));
         assert_eq!(live_before_http.cached_latest_release, Some(manual_release));
-    }
-
-    #[test]
-    fn test_should_start_manual_update_check() {
-        use super::{should_start_manual_update_check, ReleaseInfo, UpdateCheckState};
-
-        let sample_release = ReleaseInfo {
-            tag_name: "v0.2.7".to_string(),
-            html_url: "https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.7".to_string(),
-            ..Default::default()
-        };
-
-        assert!(!should_start_manual_update_check(
-            &UpdateCheckState::Checking
-        ));
-        assert!(should_start_manual_update_check(&UpdateCheckState::Idle));
-        assert!(should_start_manual_update_check(
-            &UpdateCheckState::UpToDate {
-                checked_version: "0.2.6".to_string(),
-                release: None,
-            }
-        ));
-        assert!(should_start_manual_update_check(
-            &UpdateCheckState::UpdateAvailable(sample_release)
-        ));
-        assert!(should_start_manual_update_check(&UpdateCheckState::Error(
-            "network timeout".to_string()
-        )));
     }
 
     #[test]

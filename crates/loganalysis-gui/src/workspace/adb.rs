@@ -265,6 +265,36 @@ async fn compute_and_apply_stream_analytics(
     });
 }
 
+/// Appends one or more incoming log chunks to a streaming [`ActiveLogSource`] using
+/// copy-on-write (`Arc::get_mut` when unique; page-`Arc` clone when shared with a
+/// background filter/analytics snapshot), returning `(new_line_count, trimmed_count)`.
+pub(crate) fn append_stream_chunks_cow(
+    source: &mut Arc<ActiveLogSource>,
+    chunks: impl IntoIterator<Item = Vec<String>>,
+) -> (usize, usize) {
+    if let Some(active_src) = Arc::get_mut(source) {
+        if let ActiveLogSource::Stream(ref mut stream) = active_src {
+            for chunk in chunks {
+                stream.append_chunk(chunk);
+            }
+            let trimmed = stream.trim_if_needed().unwrap_or(0);
+            return (stream.line_count(), trimmed);
+        }
+        return (0, 0);
+    }
+    if let ActiveLogSource::Stream(ref stream) = **source {
+        let mut new_stream = stream.clone();
+        for chunk in chunks {
+            new_stream.append_chunk(chunk);
+        }
+        let trimmed = new_stream.trim_if_needed().unwrap_or(0);
+        let new_len = new_stream.line_count();
+        *source = Arc::new(ActiveLogSource::Stream(new_stream));
+        return (new_len, trimmed);
+    }
+    (0, 0)
+}
+
 impl LogAnalysisWorkspace {
     /// Returns rich metadata for currently selected ADB device
     pub fn get_selected_device_info(&self) -> Option<&loganalysis_core::AdbDeviceInfo> {
@@ -506,35 +536,8 @@ impl LogAnalysisWorkspace {
                                                 .map_or(0, |r| r.visible_indices.len());
                                             let mut dropped_visible = 0usize;
                                             let (new_total_len, new_lines_range, trimmed) = {
-                                                // Zero-copy in-place mutation when unique; fallback to clone only if filter task holds Arc
-                                                let (len, tr) = if let Some(active_src) =
-                                                    Arc::get_mut(src)
-                                                {
-                                                    if let ActiveLogSource::Stream(ref mut stream) =
-                                                        active_src
-                                                    {
-                                                        stream.append_chunk(batch);
-                                                        let tr =
-                                                            stream.trim_if_needed().unwrap_or(0);
-                                                        (stream.line_count(), tr)
-                                                    } else {
-                                                        (0, 0)
-                                                    }
-                                                } else if let ActiveLogSource::Stream(ref stream) =
-                                                    **src
-                                                {
-                                                    let mut new_stream = stream.clone();
-                                                    new_stream.append_chunk(batch);
-                                                    let tr =
-                                                        new_stream.trim_if_needed().unwrap_or(0);
-                                                    let len = new_stream.line_count();
-                                                    *src = Arc::new(ActiveLogSource::Stream(
-                                                        new_stream,
-                                                    ));
-                                                    (len, tr)
-                                                } else {
-                                                    (0, 0)
-                                                };
+                                                let (len, tr) =
+                                                    append_stream_chunks_cow(src, [batch]);
                                                 let start = len.saturating_sub(batch_len);
                                                 (len, start..len, tr)
                                             };
@@ -924,29 +927,8 @@ impl LogAnalysisWorkspace {
                 self.adb.paused_line_count = 0;
                 if !buffered.is_empty() {
                     let flushed_trim = if let Some(src) = &mut self.log_source {
-                        let (trimmed, current_total_trimmed) =
-                            if let Some(active_src) = Arc::get_mut(src) {
-                                if let ActiveLogSource::Stream(ref mut stream) = active_src {
-                                    for chunk in buffered {
-                                        stream.append_chunk(chunk);
-                                    }
-                                    let tr = stream.trim_if_needed().unwrap_or(0);
-                                    (tr, stream.total_trimmed())
-                                } else {
-                                    (0, src.total_trimmed())
-                                }
-                            } else if let ActiveLogSource::Stream(ref stream) = **src {
-                                let mut new_stream = stream.clone();
-                                for chunk in buffered {
-                                    new_stream.append_chunk(chunk);
-                                }
-                                let tr = new_stream.trim_if_needed().unwrap_or(0);
-                                let total_tr = new_stream.total_trimmed();
-                                *src = Arc::new(ActiveLogSource::Stream(new_stream));
-                                (tr, total_tr)
-                            } else {
-                                (0, src.total_trimmed())
-                            };
+                        let (_new_len, trimmed) = append_stream_chunks_cow(src, buffered);
+                        let current_total_trimmed = src.total_trimmed();
                         Some((trimmed, current_total_trimmed))
                     } else {
                         None
@@ -1013,14 +995,15 @@ impl LogAnalysisWorkspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_resume_unseen_delta, is_full_reapply_in_flight, is_stream_analytics_result_current,
-        should_schedule_stream_analytics, trim_filter_result_head_only, LogAnalysisWorkspace,
-        PagedAnalyticsRows, SnapshotPayload, StreamAnalyticsJob, ANALYTICS_PAGE_SIZE,
+        append_stream_chunks_cow, compute_resume_unseen_delta, is_full_reapply_in_flight,
+        is_stream_analytics_result_current, should_schedule_stream_analytics,
+        trim_filter_result_head_only, LogAnalysisWorkspace, PagedAnalyticsRows, SnapshotPayload,
+        StreamAnalyticsJob, ANALYTICS_PAGE_SIZE,
     };
     use gpui::Context;
     use loganalysis_core::{
-        ActiveLogSource, CompiledStreamFilters, FilterResult, FilterRule, LogSource, ResolvedStyle,
-        StreamLogBuffer,
+        ActiveLogSource, CompiledStreamFilters, FileLogBuffer, FilterResult, FilterRule, LogSource,
+        ResolvedStyle, StreamLogBuffer,
     };
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
@@ -1548,5 +1531,60 @@ mod tests {
         assert!(!is_stream_analytics_result_current(11, 10, 3, 3, true));
         assert!(!is_stream_analytics_result_current(10, 10, 4, 3, true));
         assert!(!is_stream_analytics_result_current(10, 10, 3, 3, false));
+    }
+
+    #[test]
+    fn test_append_stream_chunks_cow_unique_shared_and_non_stream() {
+        // 1. Unique Arc mutates in-place without cloning
+        let mut unique = Arc::new(ActiveLogSource::Stream(StreamLogBuffer::new(4, 2)));
+        assert_eq!(Arc::strong_count(&unique), 1);
+        let ptr_before = Arc::as_ptr(&unique);
+        let (new_len, trimmed) = append_stream_chunks_cow(
+            &mut unique,
+            [
+                vec!["line 0".to_string(), "line 1".to_string()],
+                vec!["line 2".to_string()],
+            ],
+        );
+        assert_eq!((new_len, trimmed), (3, 0));
+        assert_eq!(Arc::as_ptr(&unique), ptr_before);
+        assert_eq!(unique.get_line(2).as_deref(), Some("line 2"));
+
+        // 2. Shared Arc performs CoW clone + trim without mutating snapshot
+        let snapshot = Arc::clone(&unique);
+        assert!(Arc::strong_count(&unique) > 1);
+        let (cow_len, cow_trimmed) = append_stream_chunks_cow(
+            &mut unique,
+            [vec![
+                "line 3".to_string(),
+                "line 4".to_string(),
+                "line 5".to_string(),
+            ]],
+        );
+        assert_eq!(cow_trimmed, 2);
+        assert_eq!(cow_len, 4);
+        assert!(!Arc::ptr_eq(&snapshot, &unique));
+        assert_eq!(snapshot.line_count(), 3);
+        assert_eq!(snapshot.total_trimmed(), 0);
+        assert_eq!(snapshot.get_line(0).as_deref(), Some("line 0"));
+        assert_eq!(snapshot.get_line(1).as_deref(), Some("line 1"));
+        assert_eq!(snapshot.get_line(2).as_deref(), Some("line 2"));
+        assert_eq!(unique.line_count(), 4);
+        assert_eq!(unique.total_trimmed(), 2);
+        assert_eq!(unique.get_line(0).as_deref(), Some("line 2"));
+        assert_eq!(unique.get_line(3).as_deref(), Some("line 5"));
+
+        // 3. Non-stream source (File) returns (0, 0) without mutation
+        let mut tmp = tempfile::NamedTempFile::new().expect("create temp file");
+        std::io::Write::write_all(&mut tmp, b"file line 0\n").unwrap();
+        std::io::Write::flush(&mut tmp).unwrap();
+        let mut file_src = Arc::new(ActiveLogSource::File(
+            FileLogBuffer::open_heap(tmp.path()).expect("open_heap"),
+        ));
+        let file_ptr = Arc::as_ptr(&file_src);
+        let res = append_stream_chunks_cow(&mut file_src, [vec!["ignored".to_string()]]);
+        assert_eq!(res, (0, 0));
+        assert_eq!(Arc::as_ptr(&file_src), file_ptr);
+        assert_eq!(file_src.line_count(), 1);
     }
 }

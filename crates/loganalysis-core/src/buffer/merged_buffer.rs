@@ -339,6 +339,25 @@ impl LogSource for MergedLogBuffer {
     fn get_timestamp_micros(&self, idx: usize) -> Option<i64> {
         self.merged_index.get(idx).and_then(|r| r.timestamp_micros)
     }
+
+    #[inline]
+    fn max_line_len(&self) -> usize {
+        self.max_line_len
+    }
+
+    #[inline]
+    fn storage_backend_label(&self) -> &'static str {
+        "Merged"
+    }
+
+    fn is_truncated_on_disk(&self) -> bool {
+        MergedLogBuffer::is_truncated_on_disk(self)
+    }
+
+    #[inline]
+    fn get_line_source_info(&self, idx: usize) -> Option<(u8, &str)> {
+        MergedLogBuffer::get_line_source_info(self, idx)
+    }
 }
 
 #[cfg(test)]

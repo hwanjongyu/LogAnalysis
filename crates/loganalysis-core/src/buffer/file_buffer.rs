@@ -276,6 +276,29 @@ impl LogSource for FileLogBuffer {
         }
         Some(ts)
     }
+
+    #[inline]
+    fn max_line_len(&self) -> usize {
+        self.max_line_len
+    }
+
+    #[inline]
+    fn byte_size(&self) -> usize {
+        self.storage.as_bytes().len()
+    }
+
+    #[inline]
+    fn storage_backend_label(&self) -> &'static str {
+        if self.is_heap_backed() {
+            "Heap"
+        } else {
+            "MMap"
+        }
+    }
+
+    fn is_truncated_on_disk(&self) -> bool {
+        FileLogBuffer::is_truncated_on_disk(self)
+    }
 }
 
 #[cfg(test)]

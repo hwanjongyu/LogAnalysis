@@ -5,6 +5,7 @@ mod dock;
 mod filters;
 mod merged;
 mod pattern_history;
+pub(crate) mod persistence;
 mod recent_files;
 mod search;
 mod selection;
@@ -2062,12 +2063,10 @@ pub fn format_byte_size(bytes: usize) -> String {
 /// Formats human-readable buffer memory footprint and storage backend label for an optional [`ActiveLogSource`].
 pub fn format_source_memory_display(source: Option<&ActiveLogSource>) -> (String, &'static str) {
     match source {
-        Some(ActiveLogSource::File(fb)) => (
-            format_byte_size(fb.byte_size()),
-            if fb.is_heap_backed() { "Heap" } else { "MMap" },
+        Some(src) => (
+            format_byte_size(src.byte_size()),
+            src.storage_backend_label(),
         ),
-        Some(ActiveLogSource::Stream(sb)) => (format_byte_size(sb.line_count() * 128), "Heap"),
-        Some(ActiveLogSource::Merged(mb)) => (format_byte_size(mb.line_count() * 128), "Merged"),
         None => ("0 MB".to_string(), "Idle"),
     }
 }

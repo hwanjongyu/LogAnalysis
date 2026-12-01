@@ -14,34 +14,7 @@ pub const MAX_PATTERN_HISTORY_PATTERN_BYTES: usize = 4_096;
 /// Current on-disk schema version.
 const PATTERN_HISTORY_VERSION: u32 = 1;
 
-static PATTERN_HISTORY_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-static PATTERN_HISTORY_SAVE_GEN: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-
-/// Reads a UTF-8 file up to `max_bytes` bytes to prevent unbounded allocations on oversized files.
-pub(crate) fn read_to_string_bounded(
-    path: &std::path::Path,
-    max_bytes: usize,
-) -> std::io::Result<String> {
-    use std::io::Read;
-    let file = std::fs::File::open(path)?;
-    let meta_len = file.metadata()?.len();
-    if meta_len > max_bytes as u64 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("File exceeds maximum size ({meta_len} > {max_bytes} bytes)"),
-        ));
-    }
-    let mut bytes = Vec::with_capacity((meta_len as usize).min(64 * 1024));
-    file.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > max_bytes {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("File exceeds maximum size ({max_bytes} bytes)"),
-        ));
-    }
-    String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-}
+pub(crate) use super::persistence::read_to_string_bounded;
 
 #[inline]
 pub(crate) fn is_pattern_history_load_current(current_gen: u64, load_gen: u64) -> bool {
@@ -52,15 +25,9 @@ fn save_pattern_history_serialized_with(
     snapshot: &PatternHistory,
     path: &std::path::Path,
     save_gen: u64,
-    lock: &std::sync::Mutex<()>,
-    current_gen: &std::sync::atomic::AtomicU64,
+    registry: &super::persistence::PathSaveRegistry,
 ) -> std::io::Result<bool> {
-    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    if current_gen.load(std::sync::atomic::Ordering::SeqCst) != save_gen {
-        return Ok(false);
-    }
-    snapshot.save_to_path(path)?;
-    Ok(true)
+    registry.save_if_current(path, save_gen, |p| snapshot.save_to_path(p))
 }
 
 /// A single remembered filter pattern with the flags it was saved with.
@@ -202,6 +169,9 @@ impl PatternHistory {
         let Ok(file) = serde_json::from_str::<PatternHistoryFile>(&data) else {
             return Self::default();
         };
+        if file.version != 0 && file.version != PATTERN_HISTORY_VERSION {
+            return Self::default();
+        }
         let mut map: std::collections::HashMap<(String, bool, bool), PatternHistoryEntry> =
             std::collections::HashMap::new();
         for mut e in file.entries {
@@ -236,7 +206,7 @@ impl PatternHistory {
         };
         let json = serde_json::to_vec_pretty(&file)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        crate::workspace::filters::write_file_atomically(path, &json)
+        super::persistence::write_file_atomically(path, &json)
     }
 }
 
@@ -323,25 +293,24 @@ impl LogAnalysisWorkspace {
 
     /// Persists the current history snapshot on a background thread (errors ignored).
     pub(crate) fn save_pattern_history_async(&self, cx: &mut Context<Self>) {
+        let Some(path) = super::recent_files::config_file_path("pattern_history.json") else {
+            return;
+        };
         let snapshot = self.pattern_history.clone();
-        let save_gen =
-            PATTERN_HISTORY_SAVE_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let (_slot, save_gen) =
+            super::persistence::global_pattern_history_save_registry().next_generation_for(&path);
         cx.spawn(move |_this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let bg_executor = cx.background_executor().clone();
             async move {
+                let _slot = _slot;
                 bg_executor
                     .spawn(async move {
-                        if let Some(path) =
-                            super::recent_files::config_file_path("pattern_history.json")
-                        {
-                            let _ = save_pattern_history_serialized_with(
-                                &snapshot,
-                                &path,
-                                save_gen,
-                                &PATTERN_HISTORY_SAVE_LOCK,
-                                &PATTERN_HISTORY_SAVE_GEN,
-                            );
-                        }
+                        let _ = save_pattern_history_serialized_with(
+                            &snapshot,
+                            &path,
+                            save_gen,
+                            super::persistence::global_pattern_history_save_registry(),
+                        );
                     })
                     .await;
             }
@@ -752,8 +721,7 @@ mod tests {
             is_pattern_history_load_current, save_pattern_history_serialized_with,
             MAX_PATTERN_HISTORY_FILE_BYTES, MAX_PATTERN_HISTORY_PATTERN_BYTES,
         };
-        use std::sync::atomic::AtomicU64;
-        use std::sync::Mutex;
+        use crate::workspace::persistence::PathSaveRegistry;
 
         // 1. Oversized patterns are rejected by record()
         let mut h = PatternHistory::default();
@@ -816,6 +784,27 @@ mod tests {
         assert!(loaded.entries[1].regex);
         assert_eq!(loaded.entries[1].use_count, 2);
 
+        // 2b. Schema version bounds: 0 (legacy) and 1 accepted; 99 rejected cleanly
+        let legacy_path = dir.path().join("pattern_history_v0.json");
+        let legacy_file = PatternHistoryFile {
+            version: 0,
+            entries: vec![e("legacy_v0", 42)],
+        };
+        std::fs::write(&legacy_path, serde_json::to_vec(&legacy_file).unwrap()).unwrap();
+        let loaded_v0 = PatternHistory::load_from_path(&legacy_path);
+        assert_eq!(loaded_v0.entries.len(), 1);
+        assert_eq!(loaded_v0.entries[0].pattern, "legacy_v0");
+
+        let future_path = dir.path().join("pattern_history_v99.json");
+        let future_file = PatternHistoryFile {
+            version: 99,
+            entries: vec![e("future_v99", 42)],
+        };
+        std::fs::write(&future_path, serde_json::to_vec(&future_file).unwrap()).unwrap();
+        assert!(PatternHistory::load_from_path(&future_path)
+            .entries
+            .is_empty());
+
         // 3. Files exceeding MAX_PATTERN_HISTORY_FILE_BYTES are rejected cleanly
         let oversized_path = dir.path().join("oversized.json");
         let oversized_bytes = vec![b' '; MAX_PATTERN_HISTORY_FILE_BYTES + 1];
@@ -824,18 +813,23 @@ mod tests {
             .entries
             .is_empty());
 
-        // 4. Stale load_gen & save_gen guards reject outdated operations
+        // 4. Stale load_gen & save_gen guards reject outdated operations via PathSaveRegistry
         assert!(is_pattern_history_load_current(0, 0));
         assert!(!is_pattern_history_load_current(1, 0));
 
-        let lock = Mutex::new(());
-        let gen = AtomicU64::new(2);
+        let registry = PathSaveRegistry::new();
         let save_path = dir.path().join("guarded.json");
+        let (_slot_stale, stale_gen) = registry.next_generation_for(&save_path);
+        let (_slot_fresh, fresh_gen) = registry.next_generation_for(&save_path);
         assert!(
-            !save_pattern_history_serialized_with(&loaded, &save_path, 1, &lock, &gen).unwrap()
+            !save_pattern_history_serialized_with(&loaded, &save_path, stale_gen, &registry)
+                .unwrap()
         );
         assert!(!save_path.exists());
-        assert!(save_pattern_history_serialized_with(&loaded, &save_path, 2, &lock, &gen).unwrap());
+        assert!(
+            save_pattern_history_serialized_with(&loaded, &save_path, fresh_gen, &registry)
+                .unwrap()
+        );
         assert!(save_path.exists());
     }
 }

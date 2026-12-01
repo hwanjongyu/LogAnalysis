@@ -108,33 +108,7 @@ pub fn apply_facet_filter_to_tab(tab: &mut FilterTabData, tag: &str, is_exclude:
 
 /// Computes the top 7 tag facets by fast-sampling up to 25,000 lines from `source`.
 pub fn compute_facet_tags(source: &ActiveLogSource) -> Vec<(String, usize)> {
-    if source.is_truncated_on_disk() {
-        return Vec::new();
-    }
-    let total = source.line_count();
-    if total == 0 {
-        return Vec::new();
-    }
-
-    let sample_limit = total.min(25_000);
-    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-
-    for i in 0..sample_limit {
-        if let Some(line) = source.get_line(i) {
-            let parsed = loganalysis_core::parse_column_line_auto(&line);
-            if let Some(tag) = parsed.tag {
-                let tag_trimmed = tag.trim();
-                if !tag_trimmed.is_empty() && tag_trimmed.len() <= 32 {
-                    *counts.entry(tag_trimmed.to_string()).or_insert(0) += 1;
-                }
-            }
-        }
-    }
-
-    let mut sorted: Vec<(String, usize)> = counts.into_iter().collect();
-    sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    sorted.truncate(7);
-    sorted
+    loganalysis_core::compute_facet_tags(source)
 }
 
 impl LogAnalysisWorkspace {
