@@ -859,10 +859,12 @@ impl LogAnalysisWorkspace {
 
         let Some(source) = self.log_source.clone() else {
             self.adb.pending_resume_unseen_gen = None;
+            self.adb.pending_full_reapply_gen = None;
             return;
         };
         if self.handle_truncated_source_if_detected(&source, false, cx) {
             self.adb.pending_resume_unseen_gen = None;
+            self.adb.pending_full_reapply_gen = None;
             return;
         }
 
@@ -877,6 +879,11 @@ impl LogAnalysisWorkspace {
         let show_only = self.show_only_filtered;
         let include_timeline = self.is_timeline_visible;
         let is_streaming_source = matches!(&*source, ActiveLogSource::Stream(_));
+        if is_streaming_source {
+            self.adb.pending_full_reapply_gen = Some(generation);
+        } else {
+            self.adb.pending_full_reapply_gen = None;
+        }
 
         let snapshot_len = source.line_count();
         let snapshot_trimmed = source.total_trimmed();
@@ -931,14 +938,23 @@ impl LogAnalysisWorkspace {
                     let _ = this.update(&mut async_cx, |workspace, cx| {
                         // Check if a newer generation superseded this task
                         if workspace.filter_cancel_gen.load(Ordering::SeqCst) != generation {
+                            if workspace.adb.pending_full_reapply_gen == Some(generation) {
+                                workspace.adb.pending_full_reapply_gen = None;
+                            }
                             return;
                         }
 
                         let pre_reconcile_visible_len = res.visible_indices.len();
                         let mut final_res = res;
                         let Some(src) = workspace.log_source.clone() else {
+                            if workspace.adb.pending_full_reapply_gen == Some(generation) {
+                                workspace.adb.pending_full_reapply_gen = None;
+                            }
                             return;
                         };
+                        if workspace.adb.pending_full_reapply_gen == Some(generation) {
+                            workspace.adb.pending_full_reapply_gen = None;
+                        }
                         if let Some(baseline) = resume_baseline {
                             if workspace.adb.pending_resume_unseen_gen == Some(generation) {
                                 workspace.adb.pending_resume_unseen_gen = None;
@@ -1033,6 +1049,14 @@ impl LogAnalysisWorkspace {
                         )
                         .into();
                         cx.notify();
+                    });
+                } else {
+                    let _ = this.update(&mut async_cx, |workspace, _| {
+                        if workspace.adb.pending_full_reapply_gen == Some(generation)
+                            && workspace.filter_cancel_gen.load(Ordering::SeqCst) == generation
+                        {
+                            workspace.adb.pending_full_reapply_gen = None;
+                        }
                     });
                 }
             }
@@ -2239,6 +2263,7 @@ pub(crate) fn reset_derived_controllers_and_tokens(
     bookmarks.close_note_modal();
     *has_auto_sampled_facets = false;
     adb.is_paused = false;
+    adb.pending_full_reapply_gen = None;
     adb.clear_paused_buffer();
     adb.clear_unseen_live_lines();
 }
@@ -2540,6 +2565,7 @@ mod tests {
 
         let mut adb = AdbController::new();
         adb.is_paused = true;
+        adb.pending_full_reapply_gen = Some(99);
         adb.paused_line_count = 5;
         adb.paused_buffer.push_back(vec!["buffered".into()]);
 
@@ -2561,8 +2587,9 @@ mod tests {
         assert_eq!(filter_gen.load(Ordering::Relaxed), 5);
         assert_eq!(analytics_gen.load(Ordering::SeqCst), 3);
 
-        // [HIGH-4]: ADB pause and buffer cleared on reset
+        // [HIGH-4]: ADB pause, pending_full_reapply_gen, and buffer cleared on reset
         assert!(!adb.is_paused);
+        assert_eq!(adb.pending_full_reapply_gen, None);
         assert_eq!(adb.paused_line_count, 0);
         assert!(adb.paused_buffer.is_empty());
 

@@ -836,6 +836,17 @@ pub fn write_if_changed(path: &std::path::Path, bytes: &[u8]) -> std::io::Result
     Ok(true)
 }
 
+#[cfg(target_os = "linux")]
+fn resolve_trusted_linux_tool(name: &str) -> Option<std::path::PathBuf> {
+    for dir in ["/usr/bin", "/usr/local/bin", "/bin"] {
+        let candidate = std::path::Path::new(dir).join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 /// Ensures desktop entry and application icon are installed on Linux desktops.
 #[cfg(target_os = "linux")]
 pub fn ensure_desktop_integration() {
@@ -876,13 +887,15 @@ pub fn ensure_desktop_integration() {
         let _ = std::thread::Builder::new()
             .name("desktop-integration-refresh".to_string())
             .spawn(move || {
-                let _ = std::process::Command::new("update-desktop-database")
-                    .arg(&apps_dir)
-                    .status();
-                let _ = std::process::Command::new("gtk-update-icon-cache")
-                    .args(["-f", "-t"])
-                    .arg(&hicolor_dir)
-                    .status();
+                if let Some(tool) = resolve_trusted_linux_tool("update-desktop-database") {
+                    let _ = std::process::Command::new(tool).arg(&apps_dir).status();
+                }
+                if let Some(tool) = resolve_trusted_linux_tool("gtk-update-icon-cache") {
+                    let _ = std::process::Command::new(tool)
+                        .args(["-f", "-t"])
+                        .arg(&hicolor_dir)
+                        .status();
+                }
             });
     }
 }
@@ -1185,6 +1198,40 @@ mod tests {
                 resolve_non_modal_focus_target(stale, true, true),
                 InputFocusTarget::None
             );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_resolve_trusted_linux_tool_strict_dirs() {
+        use super::resolve_trusted_linux_tool;
+
+        assert_eq!(
+            resolve_trusted_linux_tool("definitely_missing_loganalysis_tool_xyz"),
+            None
+        );
+        assert_eq!(
+            resolve_trusted_linux_tool("rel/definitely_missing_tool"),
+            None
+        );
+
+        let sh_path =
+            resolve_trusted_linux_tool("sh").expect("standard 'sh' tool should exist on Linux");
+        assert!(sh_path.is_absolute(), "resolved path must be absolute");
+        let parent = sh_path.parent().and_then(|p| p.to_str());
+        assert!(
+            matches!(parent, Some("/usr/bin" | "/usr/local/bin" | "/bin")),
+            "resolved tool must live in trusted system dir, got: {sh_path:?}"
+        );
+
+        for tool in ["update-desktop-database", "gtk-update-icon-cache"] {
+            if let Some(found) = resolve_trusted_linux_tool(tool) {
+                assert!(found.is_absolute());
+                assert!(matches!(
+                    found.parent().and_then(|p| p.to_str()),
+                    Some("/usr/bin" | "/usr/local/bin" | "/bin")
+                ));
+            }
         }
     }
 }

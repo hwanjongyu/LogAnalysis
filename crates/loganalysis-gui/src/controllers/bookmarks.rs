@@ -54,6 +54,31 @@ impl BookmarkController {
         self.drawer_selected_index = 0;
     }
 
+    /// Shifts bookmark indices on ring-buffer head trim, clamps `drawer_selected_index`,
+    /// and updates or closes the note editor modal if its target line was shifted or trimmed.
+    ///
+    /// Returns `true` if an open note editor modal was closed because its target line was
+    /// trimmed away (so callers can reset `InputFocusTarget::BookmarkNote`).
+    pub fn shift_on_trim(&mut self, trimmed: usize) -> bool {
+        self.manager.shift_on_trim(trimmed);
+        self.drawer_selected_index = if self.manager.is_empty() {
+            0
+        } else {
+            self.drawer_selected_index.min(self.manager.len() - 1)
+        };
+        match self.note_editing_source_idx {
+            Some(idx) if idx < trimmed => {
+                self.close_note_modal();
+                true
+            }
+            Some(idx) => {
+                self.note_editing_source_idx = Some(idx - trimmed);
+                false
+            }
+            None => false,
+        }
+    }
+
     /// Returns a read-only state snapshot of the bookmark drawer and note modal controller.
     pub fn state(&self) -> crate::types::BookmarkDrawerState {
         crate::types::BookmarkDrawerState {
@@ -106,5 +131,64 @@ mod tests {
 
         controller.clear();
         assert_eq!(controller.manager.len(), 0);
+    }
+
+    #[test]
+    fn test_bookmark_controller_shift_on_trim_shifts_modal_and_clamps_drawer() {
+        let mut controller = BookmarkController::new();
+        assert!(controller.toggle_bookmark(5, "a".into(), LineSeverity::Normal));
+        assert!(controller.toggle_bookmark(25, "b".into(), LineSeverity::Warning));
+        assert!(controller.toggle_bookmark(50, "c".into(), LineSeverity::Error));
+        controller.drawer_selected_index = 2;
+        controller.open_note_modal(50);
+
+        // Trimming 20 lines drops index 5, shifts 25->5 and 50->30, clamps drawer 2->1, keeps modal open
+        let closed = controller.shift_on_trim(20);
+        assert!(!closed);
+        assert!(controller.is_note_modal_open);
+        assert_eq!(controller.note_editing_source_idx, Some(30));
+        assert_eq!(controller.manager.len(), 2);
+        assert_eq!(controller.drawer_selected_index, 1);
+
+        // Boundary: idx == trimmed (30 == 30) stays open and shifts to Some(0)
+        let closed_boundary = controller.shift_on_trim(30);
+        assert!(!closed_boundary);
+        assert!(controller.is_note_modal_open);
+        assert_eq!(controller.note_editing_source_idx, Some(0));
+        assert_eq!(controller.manager.len(), 1);
+        assert_eq!(controller.drawer_selected_index, 0);
+
+        // trimmed == 0 clamps out-of-bounds drawer_selected_index without closing modal
+        controller.drawer_selected_index = 4;
+        assert!(!controller.shift_on_trim(0));
+        assert_eq!(controller.drawer_selected_index, 0);
+        assert_eq!(controller.note_editing_source_idx, Some(0));
+    }
+
+    #[test]
+    fn test_bookmark_controller_shift_on_trim_closes_trimmed_modal_and_resets_empty_drawer() {
+        let mut controller = BookmarkController::new();
+        assert!(controller.toggle_bookmark(10, "a".into(), LineSeverity::Normal));
+        assert!(controller.toggle_bookmark(19, "b".into(), LineSeverity::Warning));
+        assert!(controller.toggle_bookmark(40, "c".into(), LineSeverity::Error));
+        controller.drawer_selected_index = 2;
+        controller.open_note_modal(19);
+
+        // Boundary: idx < trimmed (19 == trimmed - 1) closes modal and returns true
+        let closed = controller.shift_on_trim(20);
+        assert!(closed);
+        assert!(!controller.is_note_modal_open);
+        assert_eq!(controller.note_editing_source_idx, None);
+        assert_eq!(controller.manager.len(), 1);
+        assert_eq!(controller.drawer_selected_index, 0);
+
+        // Trimming remaining bookmark with note_editing_source_idx == None returns false and resets drawer to 0
+        controller.drawer_selected_index = 3;
+        let closed_all = controller.shift_on_trim(25);
+        assert!(!closed_all);
+        assert!(controller.manager.is_empty());
+        assert_eq!(controller.drawer_selected_index, 0);
+        assert!(!controller.is_note_modal_open);
+        assert_eq!(controller.note_editing_source_idx, None);
     }
 }

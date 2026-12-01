@@ -13,6 +13,15 @@ pub const REGEX_DFA_SIZE_LIMIT: usize = 2 * 1024 * 1024;
 /// Maximum lower or finite upper bound permitted for any single repetition in `fancy_regex`.
 pub const MAX_FANCY_REPEAT_COUNT: usize = 256;
 
+/// Maximum raw byte length accepted for a regex pattern before compilation.
+pub const MAX_REGEX_PATTERN_BYTES: usize = 4_096;
+
+/// Maximum byte prefix scanned by `FancyRegex::find_match_ranges` on a single line.
+pub const MAX_FANCY_FIND_BYTES: usize = 65_536;
+
+/// Maximum number of match ranges returned by `FancyRegex::find_match_ranges`.
+pub const MAX_FANCY_FIND_MATCHES: usize = 128;
+
 /// Returns `true` if `expr` contains a repetition whose lower bound or finite upper bound
 /// exceeds [`MAX_FANCY_REPEAT_COUNT`].
 pub fn has_excessive_bounded_repeat(expr: &fancy_regex::Expr) -> bool {
@@ -54,11 +63,120 @@ enum RepeatState {
     Strict,
 }
 
+fn expr_can_match_empty(expr: &fancy_regex::Expr) -> bool {
+    match expr {
+        fancy_regex::Expr::Empty
+        | fancy_regex::Expr::Assertion(_)
+        | fancy_regex::Expr::LookAround(_, _)
+        | fancy_regex::Expr::KeepOut
+        | fancy_regex::Expr::ContinueFromPreviousMatchEnd => true,
+        fancy_regex::Expr::Literal { val, .. } => val.is_empty(),
+        fancy_regex::Expr::Group(c) | fancy_regex::Expr::AtomicGroup(c) => expr_can_match_empty(c),
+        fancy_regex::Expr::Repeat { child, lo, .. } => *lo == 0 || expr_can_match_empty(child),
+        fancy_regex::Expr::Concat(children) => children.iter().all(expr_can_match_empty),
+        fancy_regex::Expr::Alt(children) => children.iter().any(expr_can_match_empty),
+        fancy_regex::Expr::Conditional {
+            true_branch,
+            false_branch,
+            ..
+        } => expr_can_match_empty(true_branch) || expr_can_match_empty(false_branch),
+        fancy_regex::Expr::Delegate { size, .. } => *size == 0,
+        _ => false,
+    }
+}
+
+fn collect_leading_tokens(expr: &fancy_regex::Expr, tokens: &mut Vec<char>, opaque: &mut bool) {
+    match expr {
+        fancy_regex::Expr::Empty
+        | fancy_regex::Expr::Assertion(_)
+        | fancy_regex::Expr::LookAround(_, _)
+        | fancy_regex::Expr::KeepOut
+        | fancy_regex::Expr::ContinueFromPreviousMatchEnd => {}
+        fancy_regex::Expr::Literal { val, casei } => {
+            if let Some(ch) = val.chars().next() {
+                if *casei {
+                    tokens.push(ch);
+                    for lc in ch.to_lowercase() {
+                        tokens.push(lc);
+                    }
+                    for uc in ch.to_uppercase() {
+                        tokens.push(uc);
+                    }
+                } else {
+                    tokens.push(ch);
+                }
+            }
+        }
+        fancy_regex::Expr::Group(child) | fancy_regex::Expr::AtomicGroup(child) => {
+            collect_leading_tokens(child, tokens, opaque);
+        }
+        fancy_regex::Expr::Alt(children) => {
+            for child in children {
+                collect_leading_tokens(child, tokens, opaque);
+            }
+        }
+        fancy_regex::Expr::Repeat { child, .. } => {
+            collect_leading_tokens(child, tokens, opaque);
+        }
+        fancy_regex::Expr::Concat(children) => {
+            for child in children {
+                collect_leading_tokens(child, tokens, opaque);
+                if !expr_can_match_empty(child) {
+                    break;
+                }
+            }
+        }
+        _ => {
+            *opaque = true;
+        }
+    }
+}
+
+fn has_ambiguous_alt_branches(children: &[fancy_regex::Expr]) -> bool {
+    if children.len() < 2 {
+        return false;
+    }
+    let mut seen_tokens: Vec<char> = Vec::new();
+    for branch in children {
+        if expr_can_match_empty(branch) {
+            return true;
+        }
+        let mut branch_tokens = Vec::new();
+        let mut opaque = false;
+        collect_leading_tokens(branch, &mut branch_tokens, &mut opaque);
+        if opaque {
+            return true;
+        }
+        branch_tokens.sort_unstable();
+        branch_tokens.dedup();
+        for ch in branch_tokens {
+            if seen_tokens.contains(&ch) {
+                return true;
+            }
+            seen_tokens.push(ch);
+        }
+    }
+    false
+}
+
 fn has_nested_repetition_with_state(expr: &fancy_regex::Expr, state: RepeatState) -> bool {
     match expr {
         fancy_regex::Expr::Repeat { child, lo, hi, .. } => {
-            if *hi <= 1 {
+            if *lo == *hi && *hi <= 1 {
                 return has_nested_repetition_with_state(child, state);
+            }
+            if *lo == 0 && *hi == 1 {
+                return match state {
+                    RepeatState::None => has_nested_repetition_with_state(child, RepeatState::None),
+                    RepeatState::Strict => true,
+                    RepeatState::FixedOuter { mult } => {
+                        if 2usize.saturating_pow(mult as u32) > 64 {
+                            true
+                        } else {
+                            has_nested_repetition_with_state(child, RepeatState::Strict)
+                        }
+                    }
+                };
             }
             match state {
                 RepeatState::Strict => true,
@@ -98,9 +216,22 @@ fn has_nested_repetition_with_state(expr: &fancy_regex::Expr, state: RepeatState
         fancy_regex::Expr::Group(child)
         | fancy_regex::Expr::LookAround(child, _)
         | fancy_regex::Expr::AtomicGroup(child) => has_nested_repetition_with_state(child, state),
-        fancy_regex::Expr::Concat(children) | fancy_regex::Expr::Alt(children) => children
+        fancy_regex::Expr::Concat(children) => children
             .iter()
             .any(|c| has_nested_repetition_with_state(c, state)),
+        fancy_regex::Expr::Alt(children) => {
+            let check_alt = match state {
+                RepeatState::Strict => true,
+                RepeatState::FixedOuter { mult } => children.len().saturating_pow(mult as u32) > 64,
+                RepeatState::None => false,
+            };
+            if check_alt && has_ambiguous_alt_branches(children) {
+                return true;
+            }
+            children
+                .iter()
+                .any(|c| has_nested_repetition_with_state(c, state))
+        }
         fancy_regex::Expr::Conditional {
             condition,
             true_branch,
@@ -252,7 +383,10 @@ pub enum CompiledMatcher {
     /// Case-insensitive ASCII substring search fallback
     LiteralAsciiInsensitive(Vec<u8>),
     /// Case-insensitive Unicode substring search fallback
-    LiteralUnicodeInsensitive(String),
+    LiteralUnicodeInsensitive {
+        needle_lower: String,
+        finder: memchr::memmem::Finder<'static>,
+    },
     /// Standard regex matching raw bytes directly (SIMD Teddy / Aho-Corasick)
     StandardRegex(regex::bytes::Regex),
     /// Fancy regex fallback for lookaround / backreferences
@@ -281,8 +415,27 @@ fn find_unicode_ci_match_end(haystack: &str, needle_lower: &str) -> Option<usize
     None
 }
 
+#[inline]
+fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
+    if max_bytes >= s.len() {
+        return s.len();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
 impl CompiledMatcher {
     pub fn new(text: &str, case_sensitive: bool, is_regex: bool) -> Result<Self, FilterError> {
+        if is_regex && text.len() > MAX_REGEX_PATTERN_BYTES {
+            return Err(FilterError::InvalidRegex(format!(
+                "Regex pattern exceeds maximum length ({} > {} bytes)",
+                text.len(),
+                MAX_REGEX_PATTERN_BYTES
+            )));
+        }
         if is_regex {
             // First try standard regex::bytes::Regex (linear-time DFA immune to ReDoS)
             let mut builder = regex::bytes::RegexBuilder::new(text);
@@ -368,7 +521,13 @@ impl CompiledMatcher {
                             text.bytes().map(|b| b.to_ascii_lowercase()).collect();
                         Ok(Self::LiteralAsciiInsensitive(lower_bytes))
                     } else {
-                        Ok(Self::LiteralUnicodeInsensitive(text.to_lowercase()))
+                        let needle_lower = text.to_lowercase();
+                        let finder =
+                            memchr::memmem::Finder::new(needle_lower.as_bytes()).into_owned();
+                        Ok(Self::LiteralUnicodeInsensitive {
+                            needle_lower,
+                            finder,
+                        })
                     }
                 }
             }
@@ -380,14 +539,24 @@ impl CompiledMatcher {
         match self {
             Self::LiteralCaseSensitive { finder, .. } => finder.find(raw_line).is_some(),
             Self::LiteralAsciiInsensitive(needle) => contains_ascii_ci(raw_line, needle),
-            Self::LiteralUnicodeInsensitive(needle_lower) => {
+            Self::LiteralUnicodeInsensitive {
+                needle_lower,
+                finder,
+            } => {
                 if needle_lower.is_empty() {
                     return true;
                 }
                 let line_str = String::from_utf8_lossy(raw_line);
-                line_str.char_indices().any(|(start, _)| {
-                    find_unicode_ci_match_end(&line_str[start..], needle_lower).is_some()
-                })
+                let line_lower = line_str.to_lowercase();
+                if finder.find(line_lower.as_bytes()).is_none() {
+                    return false;
+                }
+                if line_str.chars().any(|c| c.to_lowercase().nth(1).is_some()) {
+                    return line_str.char_indices().any(|(start, _)| {
+                        find_unicode_ci_match_end(&line_str[start..], needle_lower).is_some()
+                    });
+                }
+                true
             }
             Self::StandardRegex(re) => re.is_match(raw_line),
             Self::FancyRegex {
@@ -475,8 +644,15 @@ impl CompiledMatcher {
                     i += 1;
                 }
             }
-            Self::LiteralUnicodeInsensitive(needle_lower) => {
+            Self::LiteralUnicodeInsensitive {
+                needle_lower,
+                finder,
+            } => {
                 if needle_lower.is_empty() {
+                    return ranges;
+                }
+                let text_lower = text.to_lowercase();
+                if finder.find(text_lower.as_bytes()).is_none() {
                     return ranges;
                 }
                 for (start, _) in text.char_indices() {
@@ -516,25 +692,28 @@ impl CompiledMatcher {
                 re,
                 required_literals,
             } => {
-                if !required_literals
-                    .iter()
-                    .all(|lit| lit.matches(text.as_bytes()))
+                let bounded_text = &text[..floor_char_boundary(text, MAX_FANCY_FIND_BYTES)];
+                let effective_max = max_matches.min(MAX_FANCY_FIND_MATCHES);
+                if effective_max == 0
+                    || !required_literals
+                        .iter()
+                        .all(|lit| lit.matches(bounded_text.as_bytes()))
                 {
                     return ranges;
                 }
-                for m in re.find_iter(text) {
+                for m in re.find_iter(bounded_text) {
                     match m {
                         Ok(matched) => {
                             let start = matched.start();
                             let end = matched.end();
                             if start >= last_end
                                 && start < end
-                                && text.is_char_boundary(start)
-                                && text.is_char_boundary(end)
+                                && bounded_text.is_char_boundary(start)
+                                && bounded_text.is_char_boundary(end)
                             {
                                 ranges.push(start..end);
                                 last_end = end;
-                                if ranges.len() >= max_matches {
+                                if ranges.len() >= effective_max {
                                     break;
                                 }
                             }
@@ -846,21 +1025,28 @@ mod tests {
 
     #[test]
     fn test_redos_runtime_backtrack_limit_bounded_execution() {
-        // Lookaround patterns with ambiguous alternations that require exponential backtracking
-        // on non-matching strings, but do not contain syntactic nested unbounded repetitions.
+        // Ambiguous alternations inside unbounded repeats are now rejected statically at compile time.
+        for pat in [r"(?i)(a|b|ab)*(?=c)", r"(?=(a|aa)+$)b"] {
+            let res = CompiledMatcher::new(pat, true, true);
+            assert!(
+                matches!(res, Err(FilterError::InvalidRegex(_))),
+                "Pattern '{}' must be rejected statically at compile time",
+                pat
+            );
+        }
+
+        // Valid non-nested, non-ambiguous FancyRegex patterns that still trigger runtime
+        // backtracking must stay strictly bounded by FANCY_REGEX_BACKTRACK_LIMIT.
         let patterns = vec![
-            (
-                r"(?i)(a|b|ab)*(?=c)",
-                "abababababababababababababababababababababababababababab".repeat(2),
-            ),
-            (r"(?=(a|aa)+$)b", "a".repeat(100)),
+            (r"(?=.*a.*a.*a.*a.*a.*a.*a.*a.*a.*a.*b)a", "a".repeat(100)),
+            (r"^(a+)\1+$", "a".repeat(1009)),
         ];
 
         for (pat, long_non_matching) in patterns {
             let matcher = CompiledMatcher::new(pat, true, true)
                 .unwrap_or_else(|e| panic!("Pattern '{}' failed to compile: {:?}", pat, e));
 
-            // Verify matches completes well under 5ms and returns false
+            // Verify matches completes well under 25ms and returns false
             let start = std::time::Instant::now();
             let matched = matcher.matches(long_non_matching.as_bytes());
             let elapsed = start.elapsed();
@@ -1060,7 +1246,10 @@ mod tests {
         }
 
         // LiteralUnicodeInsensitive fallback parity
-        let unicode_fallback = CompiledMatcher::LiteralUnicodeInsensitive("café".to_string());
+        let unicode_fallback = CompiledMatcher::LiteralUnicodeInsensitive {
+            needle_lower: "café".to_string(),
+            finder: memchr::memmem::Finder::new(b"caf\xc3\xa9").into_owned(),
+        };
         assert!(unicode_fallback.matches(b"at CAF\xc3\x89 bar"));
         let ranges = unicode_fallback.find_match_ranges("at CAFÉ bar", 10);
         assert_eq!(ranges.len(), 1);
@@ -1320,5 +1509,133 @@ mod tests {
         let non_ascii = CompiledMatcher::new(r"(?=.*café)bar", false, true)
             .expect("non-ASCII case-insensitive lookahead should compile");
         assert!(non_ascii.matches("BAR CAFÉ".as_bytes()));
+    }
+
+    #[test]
+    fn test_p1_4_regex_length_cap_optional_redos_and_ambiguous_alternation() {
+        // 1. Pattern length cap (> MAX_REGEX_PATTERN_BYTES rejected, == MAX_REGEX_PATTERN_BYTES allowed)
+        let over_cap = "a".repeat(MAX_REGEX_PATTERN_BYTES + 1);
+        assert!(matches!(
+            CompiledMatcher::new(&over_cap, true, true),
+            Err(FilterError::InvalidRegex(_))
+        ));
+        let at_cap = "a".repeat(MAX_REGEX_PATTERN_BYTES);
+        let at_cap_matcher =
+            CompiledMatcher::new(&at_cap, true, true).expect("at-cap regex should compile");
+        assert!(at_cap_matcher.matches(at_cap.as_bytes()));
+
+        // 2. Optional `?` ({0,1}) inside repeats and ambiguous alternations inside repeats rejected
+        for bad_pat in [
+            r"(?=(?:a?){256}b)",
+            r"(?=(?:a?)+b)",
+            r"(?=(?:a?)*b)",
+            r"(?=(?:a|aa){30})b",
+            r"(?=(a|aa){30})b",
+            r"(?=(a|aa)+$)b",
+            r"(?i)(a|b|ab)*(?=c)",
+        ] {
+            assert!(
+                matches!(
+                    CompiledMatcher::new(bad_pat, true, true),
+                    Err(FilterError::InvalidRegex(_))
+                ),
+                "Pattern '{bad_pat}' must be rejected at compile time"
+            );
+        }
+
+        // 3. Disjoint literals, IPv4, Date, and Domain patterns remain accepted
+        for ok_pat in [
+            r"(a|b)*",
+            r"(foo|bar)+",
+            r"(?=(a|b)*)c",
+            r"(?=(foo|bar)+)baz",
+            r"(?=(?:\d{1,3}\.){3}\d{1,3})",
+            r"\d{4}-\d{2}-\d{2}",
+            r"(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}",
+        ] {
+            assert!(
+                CompiledMatcher::new(ok_pat, true, true).is_ok(),
+                "Safe pattern '{ok_pat}' must compile cleanly"
+            );
+        }
+    }
+
+    #[test]
+    fn test_p1_4_fancy_regex_find_match_ranges_bounded_bytes_and_matches() {
+        let matcher = CompiledMatcher::new(r"X(?=Y)", true, true).expect("compile lookahead");
+        assert!(matches!(matcher, CompiledMatcher::FancyRegex { .. }));
+
+        // Match count bounded by MAX_FANCY_FIND_MATCHES (128) even when max_matches is larger
+        let many_hits = "XY".repeat(MAX_FANCY_FIND_MATCHES + 50);
+        let capped_ranges = matcher.find_match_ranges(&many_hits, 500);
+        assert_eq!(capped_ranges.len(), MAX_FANCY_FIND_MATCHES);
+        assert_eq!(capped_ranges.first(), Some(&(0..1)));
+        assert_eq!(
+            capped_ranges.last(),
+            Some(&((2 * (MAX_FANCY_FIND_MATCHES - 1))..(2 * (MAX_FANCY_FIND_MATCHES - 1) + 1)))
+        );
+
+        // Byte prefix bounded by MAX_FANCY_FIND_BYTES (65_536) with multi-byte UTF-8 boundary safety.
+        // Keep gaps < FANCY_REGEX_BACKTRACK_LIMIT chars so unanchored scanning reaches the 64 KiB cap.
+        let chunk = format!("{}XY", "é".repeat(1023)); // 2048 bytes per chunk
+        assert_eq!(chunk.len(), 2048);
+
+        let within_cap = chunk.repeat(32); // 32 * 2048 == 65_536 == MAX_FANCY_FIND_BYTES
+        assert_eq!(within_cap.len(), MAX_FANCY_FIND_BYTES);
+        let hits_within = matcher.find_match_ranges(&within_cap, 100);
+        assert_eq!(hits_within.len(), 32);
+        assert_eq!(
+            hits_within.last(),
+            Some(&((MAX_FANCY_FIND_BYTES - 2)..(MAX_FANCY_FIND_BYTES - 1)))
+        );
+
+        // 31 chunks (63_488 bytes) + 'a' (1 byte) + 1024 * 'é' (2048 bytes) = 65_537 bytes,
+        // so MAX_FANCY_FIND_BYTES (65_536) lands mid-UTF-8 char and the 32nd "XY" is past the cap.
+        let past_cap = format!("{}a{}XY", chunk.repeat(31), "é".repeat(1024));
+        assert!(past_cap.len() > MAX_FANCY_FIND_BYTES);
+        assert!(!past_cap.is_char_boundary(MAX_FANCY_FIND_BYTES));
+        let hits_past = matcher.find_match_ranges(&past_cap, 100);
+        assert_eq!(hits_past.len(), 31);
+    }
+
+    #[test]
+    fn test_p1_4_literal_unicode_insensitive_simd_and_utf8_boundaries() {
+        let unicode_matcher = CompiledMatcher::LiteralUnicodeInsensitive {
+            needle_lower: "café".to_string(),
+            finder: memchr::memmem::Finder::new("café".as_bytes()).into_owned(),
+        };
+
+        // Non-matching fast path on long multi-byte line
+        let non_matching = "αβγδ ".repeat(500);
+        assert!(!unicode_matcher.matches(non_matching.as_bytes()));
+        assert!(unicode_matcher
+            .find_match_ranges(&non_matching, 10)
+            .is_empty());
+
+        // Matching multi-byte Unicode case-insensitively with exact UTF-8 char-boundary byte offsets
+        let line = "🔥 CAFÉ and café and Café end";
+        assert!(unicode_matcher.matches(line.as_bytes()));
+        let ranges = unicode_matcher.find_match_ranges(line, 10);
+        assert_eq!(ranges.len(), 3);
+        let slices: Vec<&str> = ranges
+            .iter()
+            .map(|r| {
+                assert!(line.is_char_boundary(r.start));
+                assert!(line.is_char_boundary(r.end));
+                &line[r.clone()]
+            })
+            .collect();
+        assert_eq!(slices, vec!["CAFÉ", "café", "Café"]);
+
+        // max_matches cap honored
+        assert_eq!(unicode_matcher.find_match_ranges(line, 2).len(), 2);
+
+        // Empty needle guard
+        let empty_unicode = CompiledMatcher::LiteralUnicodeInsensitive {
+            needle_lower: String::new(),
+            finder: memchr::memmem::Finder::new(b"").into_owned(),
+        };
+        assert!(empty_unicode.matches(b"anything"));
+        assert!(empty_unicode.find_match_ranges("anything", 10).is_empty());
     }
 }

@@ -464,10 +464,18 @@ fn challenge_4_complex_alternations_inside_repeats() {
         "Nested repetition with alternation must be rejected"
     );
 
-    // 2. Ambiguous alternation in repeat that passes AST check: (?=(a|a)+)b
-    // Must be safely bounded by FANCY_REGEX_BACKTRACK_LIMIT (4,096 steps)
+    // 2. Ambiguous alternation in repeat: (?=(a|a)+)b -> Now rejected statically by AST check
     let pat_ambiguous = r"(?=(a|a)+)b";
-    let matcher = CompiledMatcher::new(pat_ambiguous, true, true)
+    let res_ambiguous = CompiledMatcher::new(pat_ambiguous, true, true);
+    assert!(
+        matches!(res_ambiguous, Err(FilterError::InvalidRegex(_))),
+        "Ambiguous alternation in repeat must be rejected statically"
+    );
+
+    // 3. Valid non-nested, non-ambiguous backtracking pattern:
+    // Must be safely bounded by FANCY_REGEX_BACKTRACK_LIMIT (4,096 steps)
+    let pat_backtrack = r"(a+)\1+b";
+    let matcher = CompiledMatcher::new(pat_backtrack, true, true)
         .expect("should compile with backtrack limit");
 
     // Attack input: 10,000 'a's without 'b'

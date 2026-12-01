@@ -109,15 +109,24 @@ fn test_find_match_ranges_zero_width_matches_do_not_infinite_loop() {
 fn test_find_match_ranges_backtrack_limit_exhaustion_safety() {
     assert_eq!(FANCY_REGEX_BACKTRACK_LIMIT, 4_096);
 
-    // Patterns with semantic backtracking that bypass AST check
-    let non_matching_100k = "abababababab".repeat(5000); // 60,000 characters
-    let pat = r"(?i)(a|b|ab)*(?=c)";
+    // Ambiguous alternation inside unbounded repeat is now rejected statically at compile time.
+    assert!(
+        matches!(
+            CompiledMatcher::new(r"(?i)(a|b|ab)*(?=c)", true, true),
+            Err(FilterError::InvalidRegex(_))
+        ),
+        "Ambiguous alternation in repeat must be rejected statically"
+    );
+
+    // Valid non-nested, non-ambiguous pattern that triggers runtime backtracking limit
+    let non_matching_60k = "a".repeat(60_000);
+    let pat = r"(a+)\1+b";
 
     let matcher = CompiledMatcher::new(pat, true, true).expect("compile");
 
     // 1. matches() must abort cleanly without thread hang
     let start = Instant::now();
-    let matched = matcher.matches(non_matching_100k.as_bytes());
+    let matched = matcher.matches(non_matching_60k.as_bytes());
     let elapsed = start.elapsed();
     assert!(!matched);
     assert!(
@@ -128,7 +137,7 @@ fn test_find_match_ranges_backtrack_limit_exhaustion_safety() {
 
     // 2. find_match_ranges() must break on BacktrackLimitExceeded and return within bounded time
     let start = Instant::now();
-    let ranges = matcher.find_match_ranges(&non_matching_100k, 10);
+    let ranges = matcher.find_match_ranges(&non_matching_60k, 10);
     let elapsed = start.elapsed();
     assert!(ranges.is_empty());
     assert!(
@@ -138,8 +147,8 @@ fn test_find_match_ranges_backtrack_limit_exhaustion_safety() {
     );
 
     // 3. Partial match before backtrack limit exhaustion
-    let text_with_prefix = format!("VALID_TARGET_ABC {}", non_matching_100k);
-    let pat_prefix = r"VALID_TARGET_[A-Z]+|(?i)(a|b|ab)*(?=c)";
+    let text_with_prefix = format!("VALID_TARGET_ABC {}", non_matching_60k);
+    let pat_prefix = r"VALID_TARGET_[A-Z]+|(a+)\1+b";
     let matcher_prefix = CompiledMatcher::new(pat_prefix, true, true).expect("compile");
 
     let start = Instant::now();

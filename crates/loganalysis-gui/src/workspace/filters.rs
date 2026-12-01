@@ -1,5 +1,6 @@
 use gpui::*;
 use loganalysis_core::*;
+use std::fs::OpenOptions;
 
 use super::LogAnalysisWorkspace;
 use crate::types::{DropPosition, FilterEditState, InputFocusTarget};
@@ -272,20 +273,54 @@ pub(crate) fn apply_imported_filter_tabs(
     Ok(tabs)
 }
 
-/// Atomically writes `bytes` to `path` via a unique adjacent temporary file,
+/// Atomically writes `bytes` to `path` via a unique adjacent temporary file (`O_EXCL` + `0o600` on Unix),
 /// creating missing parent directories and removing temp artifacts on failure.
 pub(crate) fn write_file_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
         }
     }
-    let tmp_path = build_unique_temp_path(path);
-    let res = std::fs::write(&tmp_path, bytes).and_then(|_| atomic_replace_file(&tmp_path, path));
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
+
+    const MAX_TEMP_ATTEMPTS: usize = 8;
+    let mut last_err = None;
+    for _ in 0..MAX_TEMP_ATTEMPTS {
+        let tmp_path = build_unique_temp_path(path);
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&tmp_path) {
+            Ok(mut file) => {
+                let res = file
+                    .write_all(bytes)
+                    .and_then(|_| file.flush())
+                    .and_then(|_| {
+                        drop(file);
+                        atomic_replace_file(&tmp_path, path)
+                    });
+                if res.is_err() {
+                    let _ = std::fs::remove_file(&tmp_path);
+                }
+                return res;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_err = Some(e);
+            }
+            Err(e) => return Err(e),
+        }
     }
-    res
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "Failed to create unique temporary file after bounded attempts",
+        )
+    }))
 }
 
 /// Marks all filter tabs as having unsaved edits (`modified = true`).
@@ -2081,5 +2116,78 @@ mod tests {
         .unwrap();
         assert!(fresh_ok);
         assert_eq!(std::fs::read(&path_a).unwrap(), br#"{"tab":"FRESH"}"#);
+    }
+
+    #[test]
+    fn test_write_file_atomically_permissions_cleanup_and_create_new_symlink_safety() {
+        use super::write_file_atomically;
+
+        let dir = tempfile::TempDir::new().expect("create temp dir");
+        let target = dir.path().join("nested").join("profile.json");
+
+        write_file_atomically(&target, br#"{"v":1}"#).expect("atomic write v1");
+        assert_eq!(std::fs::read(&target).unwrap(), br#"{"v":1}"#);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(
+                mode, 0o600,
+                "atomic target file must have 0o600 permissions"
+            );
+        }
+
+        // Overwrite existing target cleanly
+        write_file_atomically(&target, br#"{"v":2}"#).expect("atomic overwrite v2");
+        assert_eq!(std::fs::read(&target).unwrap(), br#"{"v":2}"#);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // No leftover .tmp files in target parent directory
+        let nested_entries: Vec<_> = std::fs::read_dir(target.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(nested_entries.is_empty(), "leftover tmp files found");
+
+        // Error during replace (target is an existing directory) removes temp artifact
+        let dir_target = dir.path().join("existing_dir");
+        std::fs::create_dir(&dir_target).unwrap();
+        assert!(write_file_atomically(&dir_target, b"should_fail").is_err());
+        let root_tmp_entries: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            root_tmp_entries.is_empty(),
+            "temp file must be removed on atomic write failure"
+        );
+
+        // Verify O_EXCL / create_new(true) never follows a pre-planted symlink
+        #[cfg(unix)]
+        {
+            let secret = dir.path().join("secret_outside.txt");
+            std::fs::write(&secret, b"UNTOUCHED").unwrap();
+            let preplanted_tmp = dir.path().join(".colliding.tmp");
+            std::os::unix::fs::symlink(&secret, &preplanted_tmp).unwrap();
+
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            let open_res = opts.open(&preplanted_tmp);
+            assert!(
+                open_res
+                    .as_ref()
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists),
+                "create_new(true) must reject pre-planted symlink with AlreadyExists"
+            );
+            assert_eq!(std::fs::read(&secret).unwrap(), b"UNTOUCHED");
+        }
     }
 }

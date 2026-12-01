@@ -2174,7 +2174,22 @@ fn test_workflows_pin_immutable_40_char_shas_and_least_privilege_permissions() {
     };
 
     verify_pinned_uses("ci.yml", &ci_yml, 4);
-    verify_pinned_uses("release.yml", &release_yml, 17);
+    verify_pinned_uses("release.yml", &release_yml, 18);
+    assert!(
+        release_yml.contains("cargo audit"),
+        "release.yml preflight must run `cargo audit`"
+    );
+    assert!(
+        release_yml.contains("cargo deny check"),
+        "release.yml preflight must run `cargo deny check`"
+    );
+    assert_eq!(
+        release_yml
+            .matches("ref: ${{ github.event.inputs.tag_name || github.ref }}")
+            .count(),
+        4,
+        "release.yml must pin checkout ref across preflight and all 3 build jobs"
+    );
 
     let inspect_permissions = |content: &str| {
         let mut top_section = String::new();

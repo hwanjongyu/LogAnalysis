@@ -18,6 +18,10 @@ pub(crate) struct PagedAnalyticsRows {
 }
 
 impl PagedAnalyticsRows {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.len
     }
@@ -176,6 +180,27 @@ pub(crate) fn is_stream_analytics_result_current(
     has_log_source
         && current_analytics_gen == job_analytics_gen
         && current_source_gen == job_source_gen
+}
+
+/// Shifts `result` head indices and decrements trimmed hit counters (`[INV-09]`)
+/// without evaluating any new lines (`0..0`).
+pub(crate) fn trim_filter_result_head_only(
+    result: &mut FilterResult,
+    source: &ActiveLogSource,
+    compiled: &CompiledStreamFilters,
+    trimmed: usize,
+    show_only: bool,
+) {
+    if trimmed > 0 {
+        compiled.append_streaming_batch(result, source, 0..0, trimmed, show_only);
+    }
+}
+
+/// Returns `true` when an async full-buffer `reapply_filters` pass for the active
+/// `filter_cancel_gen` generation is currently in flight for the live stream.
+#[inline]
+pub(crate) fn is_full_reapply_in_flight(pending_gen: Option<u64>, current_cancel_gen: u64) -> bool {
+    pending_gen.is_some_and(|g| g == current_cancel_gen)
 }
 
 async fn compute_and_apply_stream_analytics(
@@ -391,6 +416,11 @@ impl LogAnalysisWorkspace {
                 let stream_buf = StreamLogBuffer::default();
                 self.primary_source_truncated = false;
                 self.log_source = Some(Arc::new(ActiveLogSource::Stream(stream_buf)));
+                let compiled = self.rebuild_cached_stream_filters();
+                self.filter_result =
+                    Some(Arc::new(FilterResult::empty_for_rules(compiled.rules())));
+                self.analytics_rows_mirror = Some(PagedAnalyticsRows::new());
+                self.adb.pending_full_reapply_gen = None;
                 self.active_file_name = None;
                 self.status_text = format!("Streaming live ADB: {}", target_display).into();
 
@@ -518,7 +548,13 @@ impl LogAnalysisWorkspace {
                                                         res.visible_indices
                                                             .partition_point(|&idx| idx < trimmed)
                                                     });
-                                                workspace.bookmarks.shift_on_trim(trimmed);
+                                                if workspace.bookmarks.shift_on_trim(trimmed)
+                                                    && workspace.input_focus
+                                                        == crate::types::InputFocusTarget::BookmarkNote
+                                                {
+                                                    workspace.input_focus =
+                                                        crate::types::InputFocusTarget::None;
+                                                }
                                                 workspace
                                                     .selection
                                                     .shift_on_trim(dropped_visible, trimmed);
@@ -533,10 +569,49 @@ impl LogAnalysisWorkspace {
                                             }
 
                                             // Incremental filtering: evaluate only newly arrived lines without full buffer Rayon pass
+                                            let full_reapply_in_flight = is_full_reapply_in_flight(
+                                                workspace.adb.pending_full_reapply_gen,
+                                                workspace.filter_cancel_gen.load(Ordering::SeqCst),
+                                            );
                                             let compiled = workspace.ensure_cached_stream_filters();
                                             let mut has_filter_result = false;
                                             let mut visible_count = 0usize;
-                                            if let (Some(filter_res), Some(src_ref)) = (
+                                            if full_reapply_in_flight {
+                                                if let (Some(filter_res), Some(src_ref)) = (
+                                                    &mut workspace.filter_result,
+                                                    &workspace.log_source,
+                                                ) {
+                                                    has_filter_result = true;
+                                                    if trimmed > 0 {
+                                                        let show_only = workspace.show_only_filtered;
+                                                        let res_mut = Arc::make_mut(filter_res);
+                                                        trim_filter_result_head_only(
+                                                            res_mut,
+                                                            src_ref,
+                                                            &compiled,
+                                                            trimmed,
+                                                            show_only,
+                                                        );
+                                                        workspace.filter_result_revision = workspace
+                                                            .filter_result_revision
+                                                            .wrapping_add(1);
+                                                        let current_total_trimmed =
+                                                            src_ref.total_trimmed();
+                                                        if let Some(mirror) =
+                                                            workspace.analytics_rows_mirror.as_mut()
+                                                        {
+                                                            mirror.trim_before(current_total_trimmed);
+                                                        }
+                                                    }
+                                                    visible_count = filter_res.visible_indices.len();
+                                                    let total_matched = filter_res.total_matched_lines;
+                                                    workspace.status_text = format!(
+                                                        "Visible: {} / {} lines ({} matched)",
+                                                        visible_count, new_total_len, total_matched
+                                                    )
+                                                    .into();
+                                                }
+                                            } else if let (Some(filter_res), Some(src_ref)) = (
                                                 &mut workspace.filter_result,
                                                 &workspace.log_source,
                                             ) {
@@ -589,11 +664,13 @@ impl LogAnalysisWorkspace {
                                             }
                                             if has_filter_result {
                                                 // Offload heavy Rayon HeatmapData & EpsTimelineData computation to background executor
-                                                if should_compute_analytics {
+                                                if should_compute_analytics
+                                                    && !full_reapply_in_flight
+                                                {
                                                     analytics_job =
                                                         workspace.prepare_stream_analytics_job();
                                                 }
-                                            } else {
+                                            } else if !full_reapply_in_flight {
                                                 // Initial pass if filter_result was not yet computed
                                                 workspace.reapply_filters(cx);
                                             }
@@ -708,6 +785,10 @@ impl LogAnalysisWorkspace {
                                         if workspace.primary_source_gen == stream_gen
                                             && workspace.adb.is_streaming
                                             && !workspace.adb.is_paused
+                                            && !is_full_reapply_in_flight(
+                                                workspace.adb.pending_full_reapply_gen,
+                                                workspace.filter_cancel_gen.load(Ordering::SeqCst),
+                                            )
                                         {
                                             workspace.reapply_filters(cx);
                                         }
@@ -842,38 +923,67 @@ impl LogAnalysisWorkspace {
                 let buffered = std::mem::take(&mut self.adb.paused_buffer);
                 self.adb.paused_line_count = 0;
                 if !buffered.is_empty() {
-                    if let Some(src) = &mut self.log_source {
-                        let trimmed = if let Some(active_src) = Arc::get_mut(src) {
-                            if let ActiveLogSource::Stream(ref mut stream) = active_src {
-                                for chunk in buffered {
-                                    stream.append_chunk(chunk);
+                    let flushed_trim = if let Some(src) = &mut self.log_source {
+                        let (trimmed, current_total_trimmed) =
+                            if let Some(active_src) = Arc::get_mut(src) {
+                                if let ActiveLogSource::Stream(ref mut stream) = active_src {
+                                    for chunk in buffered {
+                                        stream.append_chunk(chunk);
+                                    }
+                                    let tr = stream.trim_if_needed().unwrap_or(0);
+                                    (tr, stream.total_trimmed())
+                                } else {
+                                    (0, src.total_trimmed())
                                 }
-                                stream.trim_if_needed().unwrap_or(0)
+                            } else if let ActiveLogSource::Stream(ref stream) = **src {
+                                let mut new_stream = stream.clone();
+                                for chunk in buffered {
+                                    new_stream.append_chunk(chunk);
+                                }
+                                let tr = new_stream.trim_if_needed().unwrap_or(0);
+                                let total_tr = new_stream.total_trimmed();
+                                *src = Arc::new(ActiveLogSource::Stream(new_stream));
+                                (tr, total_tr)
                             } else {
-                                0
-                            }
-                        } else if let ActiveLogSource::Stream(ref stream) = **src {
-                            let mut new_stream = stream.clone();
-                            for chunk in buffered {
-                                new_stream.append_chunk(chunk);
-                            }
-                            let tr = new_stream.trim_if_needed().unwrap_or(0);
-                            *src = Arc::new(ActiveLogSource::Stream(new_stream));
-                            tr
-                        } else {
-                            0
-                        };
+                                (0, src.total_trimmed())
+                            };
+                        Some((trimmed, current_total_trimmed))
+                    } else {
+                        None
+                    };
+                    if let Some((trimmed, current_total_trimmed)) = flushed_trim {
                         let dropped_visible = if trimmed > 0 {
                             self.search_ctrl.abort_ongoing_searches();
                             let dropped = self.filter_result.as_ref().map_or(0, |res| {
                                 res.visible_indices.partition_point(|&idx| idx < trimmed)
                             });
-                            self.bookmarks.shift_on_trim(trimmed);
+                            if self.bookmarks.shift_on_trim(trimmed)
+                                && self.input_focus == crate::types::InputFocusTarget::BookmarkNote
+                            {
+                                self.input_focus = crate::types::InputFocusTarget::None;
+                            }
                             self.selection.shift_on_trim(dropped, trimmed);
-                            if self.selection.selected_row.is_none() {
+                            if self.filter_result.is_none() || self.selection.selected_row.is_none()
+                            {
                                 self.reset_line_detail_scroll_if_line_changed();
                             }
                             self.adjust_primary_scroll_on_trim(dropped);
+                            let compiled = self.ensure_cached_stream_filters();
+                            let show_only = self.show_only_filtered;
+                            if let (Some(filter_res), Some(src_ref)) =
+                                (&mut self.filter_result, &self.log_source)
+                            {
+                                let res_mut = Arc::make_mut(filter_res);
+                                trim_filter_result_head_only(
+                                    res_mut, src_ref, &compiled, trimmed, show_only,
+                                );
+                                self.filter_result_revision =
+                                    self.filter_result_revision.wrapping_add(1);
+                                self.reset_line_detail_scroll_if_line_changed();
+                            }
+                            if let Some(mirror) = self.analytics_rows_mirror.as_mut() {
+                                mirror.trim_before(current_total_trimmed);
+                            }
                             dropped
                         } else {
                             0
@@ -903,9 +1013,9 @@ impl LogAnalysisWorkspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_resume_unseen_delta, is_stream_analytics_result_current,
-        should_schedule_stream_analytics, LogAnalysisWorkspace, PagedAnalyticsRows,
-        SnapshotPayload, StreamAnalyticsJob, ANALYTICS_PAGE_SIZE,
+        compute_resume_unseen_delta, is_full_reapply_in_flight, is_stream_analytics_result_current,
+        should_schedule_stream_analytics, trim_filter_result_head_only, LogAnalysisWorkspace,
+        PagedAnalyticsRows, SnapshotPayload, StreamAnalyticsJob, ANALYTICS_PAGE_SIZE,
     };
     use gpui::Context;
     use loganalysis_core::{
@@ -1119,5 +1229,276 @@ mod tests {
         adb.stop_stream();
         assert_eq!(adb.unseen_live_lines, 0);
         assert_eq!(adb.pending_resume_unseen_gen, None);
+    }
+
+    #[test]
+    fn test_is_full_reapply_in_flight_lifecycle() {
+        assert!(!is_full_reapply_in_flight(None, 0));
+        assert!(!is_full_reapply_in_flight(None, 7));
+        assert!(is_full_reapply_in_flight(Some(7), 7));
+        assert!(!is_full_reapply_in_flight(Some(7), 8));
+        assert!(!is_full_reapply_in_flight(Some(8), 7));
+    }
+
+    #[test]
+    fn test_trim_filter_result_head_only_shifts_indices_and_counts() {
+        let mut stream = StreamLogBuffer::new(10, 4);
+        let initial_lines: Vec<String> = (0..10)
+            .map(|i| match i % 3 {
+                0 => format!("01-01 00:00:00.000 1 1 E Tag: line_{i}"),
+                1 => format!("01-01 00:00:00.000 1 1 W EXCLUDE: line_{i}"),
+                _ => format!("01-01 00:00:00.000 1 1 I Tag: line_{i}"),
+            })
+            .collect();
+        stream.append_chunk(initial_lines);
+
+        let include_rule = FilterRule {
+            text: "E Tag:".to_string(),
+            case_sensitive: true,
+            active: true,
+            ..Default::default()
+        };
+        let exclude_rule = FilterRule {
+            text: "EXCLUDE:".to_string(),
+            case_sensitive: true,
+            exclude: true,
+            active: true,
+            ..Default::default()
+        };
+        let rules = vec![include_rule.clone(), exclude_rule.clone()];
+        let compiled = CompiledStreamFilters::new(&rules);
+
+        let mut res =
+            loganalysis_core::execute_filtering(&stream, &rules, true, None, 1).expect("filter");
+        assert_eq!(res.visible_indices, vec![0, 3, 6, 9]);
+        assert_eq!(res.count_for_rule(&include_rule.id), 4);
+        assert_eq!(res.count_for_rule(&exclude_rule.id), 3);
+
+        // trimmed == 0 must be a complete no-op
+        let before_noop = res.clone();
+        let src_before = ActiveLogSource::Stream(stream.clone());
+        trim_filter_result_head_only(&mut res, &src_before, &compiled, 0, true);
+        assert_eq!(res.visible_indices, before_noop.visible_indices);
+        assert_eq!(res.filter_counts, before_noop.filter_counts);
+        assert_eq!(res.total_matched_lines, before_noop.total_matched_lines);
+
+        // Append 4 more lines so 4 head lines (indices 0..4) are trimmed from ring buffer
+        let extra_lines: Vec<String> = (10..14)
+            .map(|i| format!("01-01 00:00:01.000 1 1 E Tag: line_{i}"))
+            .collect();
+        stream.append_chunk(extra_lines);
+        let trimmed = stream.trim_if_needed().expect("ring buffer trim");
+        assert_eq!(trimmed, 4);
+
+        let src_after = ActiveLogSource::Stream(stream.clone());
+        trim_filter_result_head_only(&mut res, &src_after, &compiled, trimmed, true);
+
+        // Only surviving pre-new-batch matches (original 6 -> 2, 9 -> 5) remain; new 6..10 not evaluated
+        assert_eq!(res.visible_indices, vec![2, 5]);
+        assert!(res.visible_indices.windows(2).all(|w| w[0] < w[1]));
+        assert!(res
+            .visible_indices
+            .iter()
+            .all(|&idx| idx < src_after.line_count()));
+        // Surviving pre-new-batch lines had original indices 4..10 (4=W EXCLUDE, 5=I, 6=E, 7=W EXCLUDE, 8=I, 9=E)
+        assert_eq!(res.total_matched_lines, 2);
+        assert_eq!(res.count_for_rule(&include_rule.id), 2);
+        assert_eq!(res.count_for_rule(&exclude_rule.id), 2);
+    }
+
+    #[test]
+    fn test_pause_resume_flush_trim_intervening_live_batch_and_reconcile_parity() {
+        let mut stream = StreamLogBuffer::new(100, 10);
+        let initial_lines: Vec<String> = (0..90)
+            .map(|i| {
+                if i % 3 == 0 {
+                    format!("01-01 00:00:00.000 1 1 E Tag: init_{i}")
+                } else {
+                    format!("01-01 00:00:00.000 1 1 I Tag: init_{i}")
+                }
+            })
+            .collect();
+        stream.append_chunk(initial_lines);
+
+        let rules = vec![FilterRule {
+            text: "E Tag:".to_string(),
+            case_sensitive: true,
+            active: true,
+            ..Default::default()
+        }];
+        let compiled = CompiledStreamFilters::new(&rules);
+
+        let mut filter_res = loganalysis_core::execute_filtering(&stream, &rules, true, None, 1)
+            .expect("initial filter");
+        let mut mirror = PagedAnalyticsRows::rebuild_from_filter_result(&filter_res, 0);
+
+        // Pause -> buffer 30 lines, then resume flush into ring buffer -> trims 20 head lines
+        let paused_flush: Vec<String> = (90..120)
+            .map(|i| {
+                if i % 3 == 0 {
+                    format!("01-01 00:00:01.000 1 1 E Tag: paused_{i}")
+                } else {
+                    format!("01-01 00:00:01.000 1 1 I Tag: paused_{i}")
+                }
+            })
+            .collect();
+        stream.append_chunk(paused_flush);
+        let resume_trimmed = stream.trim_if_needed().expect("resume trim");
+        assert_eq!(resume_trimmed, 20);
+        assert_eq!(stream.total_trimmed(), 20);
+        assert_eq!(stream.line_count(), 100);
+
+        // Synchronous head-trim on UI thread while async reapply_filters starts
+        let src_at_resume = ActiveLogSource::Stream(stream.clone());
+        trim_filter_result_head_only(
+            &mut filter_res,
+            &src_at_resume,
+            &compiled,
+            resume_trimmed,
+            true,
+        );
+        mirror.trim_before(stream.total_trimmed());
+
+        assert!(filter_res.visible_indices.windows(2).all(|w| w[0] < w[1]));
+        assert!(filter_res
+            .visible_indices
+            .iter()
+            .all(|&idx| idx < src_at_resume.line_count()));
+        assert_eq!(
+            mirror.materialize_local(stream.total_trimmed()),
+            (
+                filter_res.visible_indices.clone(),
+                filter_res.visible_styles.clone()
+            )
+        );
+
+        // Background full reapply captures snapshot (len=100, trimmed=20)
+        let snapshot_len = stream.line_count();
+        let snapshot_trimmed = stream.total_trimmed();
+        let cancel_gen = 7u64;
+        let mut pending_full_reapply_gen = Some(cancel_gen);
+        assert!(is_full_reapply_in_flight(
+            pending_full_reapply_gen,
+            cancel_gen
+        ));
+
+        // While background reapply is in flight, an intervening live batch arrives & trims 15 lines
+        let live_batch: Vec<String> = (120..135)
+            .map(|i| {
+                if i % 3 == 0 {
+                    format!("01-01 00:00:02.000 1 1 E Tag: live_{i}")
+                } else {
+                    format!("01-01 00:00:02.000 1 1 I Tag: live_{i}")
+                }
+            })
+            .collect();
+        stream.append_chunk(live_batch);
+        let live_trimmed = stream.trim_if_needed().expect("live batch trim");
+        assert_eq!(live_trimmed, 15);
+        assert_eq!(stream.total_trimmed(), 35);
+
+        let live_src = ActiveLogSource::Stream(stream);
+        // Live handler sees full_reapply_in_flight == true: only head-trims, never appends new_lines_range
+        if is_full_reapply_in_flight(pending_full_reapply_gen, cancel_gen) {
+            trim_filter_result_head_only(&mut filter_res, &live_src, &compiled, live_trimmed, true);
+            mirror.trim_before(live_src.total_trimmed());
+        }
+        assert!(filter_res.visible_indices.windows(2).all(|w| w[0] < w[1]));
+        assert!(filter_res
+            .visible_indices
+            .iter()
+            .all(|&idx| idx < live_src.line_count()));
+        assert_eq!(
+            mirror.materialize_local(live_src.total_trimmed()),
+            (
+                filter_res.visible_indices.clone(),
+                filter_res.visible_styles.clone()
+            )
+        );
+
+        // Background reapply finishes on snapshot and reconciles against live_src
+        let mut snapshot_res =
+            loganalysis_core::execute_filtering(&src_at_resume, &rules, true, None, 1)
+                .expect("snapshot filter");
+        let mut snapshot_mirror =
+            PagedAnalyticsRows::rebuild_from_filter_result(&snapshot_res, snapshot_trimmed);
+
+        pending_full_reapply_gen = None;
+        assert!(!is_full_reapply_in_flight(
+            pending_full_reapply_gen,
+            cancel_gen
+        ));
+
+        let caught_up = super::super::reconcile_snapshot_filter_result(
+            &mut snapshot_res,
+            &live_src,
+            snapshot_len,
+            snapshot_trimmed,
+            &compiled,
+            true,
+        );
+        assert!(caught_up);
+
+        let current_total_trimmed = live_src.total_trimmed();
+        snapshot_mirror.trim_before(current_total_trimmed);
+        let surviving_len = snapshot_mirror.len();
+        snapshot_mirror.append_batch(&snapshot_res, surviving_len, current_total_trimmed);
+
+        // Exact, duplicate-free, sorted parity between filter_result, mirror, and full ground truth
+        assert!(snapshot_res.visible_indices.windows(2).all(|w| w[0] < w[1]));
+        assert!(snapshot_res
+            .visible_indices
+            .iter()
+            .all(|&idx| idx < live_src.line_count()));
+        assert_eq!(snapshot_mirror.len(), snapshot_res.visible_indices.len());
+        assert_eq!(
+            snapshot_mirror.materialize_local(current_total_trimmed),
+            (
+                snapshot_res.visible_indices.clone(),
+                snapshot_res.visible_styles.clone()
+            )
+        );
+
+        let expected =
+            loganalysis_core::execute_filtering(&live_src, &rules, true, None, 1).expect("truth");
+        assert_eq!(snapshot_res.visible_indices, expected.visible_indices);
+        assert_eq!(snapshot_res.visible_styles, expected.visible_styles);
+        assert_eq!(snapshot_res.filter_counts, expected.filter_counts);
+        assert_eq!(snapshot_res.rule_counts, expected.rule_counts);
+        assert_eq!(
+            snapshot_res.total_matched_lines,
+            expected.total_matched_lines
+        );
+    }
+
+    #[test]
+    fn test_paged_analytics_rows_new_initial_burst_parity() {
+        let rules = vec![FilterRule {
+            text: "E Tag:".to_string(),
+            case_sensitive: true,
+            active: true,
+            ..Default::default()
+        }];
+        let compiled = CompiledStreamFilters::new(&rules);
+        let mut filter_res = FilterResult::empty_for_rules(compiled.rules());
+        let mut mirror = PagedAnalyticsRows::new();
+        assert_eq!(mirror.len(), 0);
+
+        let mut stream = StreamLogBuffer::new(100, 10);
+        stream.append_chunk(vec![
+            "01-01 00:00:00.000 1 1 I Tag: boot".to_string(),
+            "01-01 00:00:00.100 1 1 E Tag: burst_err_1".to_string(),
+            "01-01 00:00:00.200 1 1 E Tag: burst_err_2".to_string(),
+        ]);
+        let src = ActiveLogSource::Stream(stream);
+        compiled.append_streaming_batch(&mut filter_res, &src, 0..src.line_count(), 0, true);
+        mirror.append_batch(&filter_res, 0, src.total_trimmed());
+
+        assert_eq!(filter_res.visible_indices, vec![1, 2]);
+        assert_eq!(mirror.len(), 2);
+        assert_eq!(
+            mirror.materialize_local(0),
+            (filter_res.visible_indices, filter_res.visible_styles)
+        );
     }
 }

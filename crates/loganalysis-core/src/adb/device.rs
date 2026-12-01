@@ -332,7 +332,11 @@ pub fn run_command_with_timeout(mut cmd: Command, timeout: Duration) -> Result<V
 /// Scans connected ADB devices via `adb devices -l` with an enforced timeout and RAII subprocess cleanup.
 /// Uses a dedicated pipe-reader thread to eliminate pipe hangs when the ADB daemon inherits stdout.
 pub fn scan_adb_device_details(timeout: Duration) -> Result<Vec<AdbDeviceInfo>, AdbError> {
-    let adb_path = super::resolve_adb_path();
+    let adb_path = super::resolve_adb_path_checked().ok_or_else(|| {
+        AdbError::ExecutionFailed(
+            "ADB executable not found in SDK paths or trusted PATH directories".to_string(),
+        )
+    })?;
     let mut cmd = Command::new(adb_path);
     cmd.args(["devices", "-l"]);
     let output = run_command_with_timeout(cmd, timeout)?;

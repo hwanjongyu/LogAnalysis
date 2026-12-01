@@ -16,6 +16,7 @@ pub struct AdbController {
     pub auto_scroll: bool,
     pub unseen_live_lines: usize,
     pub pending_resume_unseen_gen: Option<u64>,
+    pub pending_full_reapply_gen: Option<u64>,
     pub paused_buffer: VecDeque<Vec<String>>,
     pub paused_line_count: usize,
 }
@@ -58,6 +59,7 @@ impl AdbController {
         }
         self.is_streaming = false;
         self.is_paused = false;
+        self.pending_full_reapply_gen = None;
         self.clear_paused_buffer();
         self.clear_unseen_live_lines();
     }
@@ -93,6 +95,7 @@ mod tests {
         assert!(controller.auto_scroll);
         assert!(!controller.is_streaming);
         assert!(controller.selected_device.is_none());
+        assert_eq!(controller.pending_full_reapply_gen, None);
 
         controller.select_device("device_123".into());
         assert_eq!(controller.selected_device.as_deref(), Some("device_123"));
@@ -104,6 +107,7 @@ mod tests {
         let mut controller = AdbController::new();
         controller.is_streaming = true;
         controller.is_paused = true;
+        controller.pending_full_reapply_gen = Some(42);
         controller.paused_line_count = 10;
         controller
             .paused_buffer
@@ -112,6 +116,7 @@ mod tests {
         controller.stop_stream();
         assert!(!controller.is_streaming);
         assert!(!controller.is_paused);
+        assert_eq!(controller.pending_full_reapply_gen, None);
         assert_eq!(controller.paused_line_count, 0);
         assert!(controller.paused_buffer.is_empty());
     }

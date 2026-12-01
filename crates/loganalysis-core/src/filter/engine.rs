@@ -42,6 +42,26 @@ fn decrement_filter_counts(filter_counts: &mut [usize], matches: &[usize]) {
 }
 
 impl FilterResult {
+    /// Constructs an empty `FilterResult` pre-sized and keyed for `rules` (`[INV-09]`).
+    pub fn empty_for_rules(rules: &[FilterRule]) -> Self {
+        let mut rule_counts = std::collections::HashMap::with_capacity(rules.len());
+        for rule in rules {
+            rule_counts.insert(rule.id, 0);
+        }
+        Self {
+            visible_indices: Vec::new(),
+            visible_styles: Vec::new(),
+            visible_filter_matches: Vec::new(),
+            excluded_filter_matches: Vec::new(),
+            filter_counts: vec![0; rules.len()],
+            rule_counts,
+            total_matched_lines: 0,
+            widest_visible_text: String::new(),
+            widest_visible_length: 0,
+            widest_visible_source_idx: None,
+        }
+    }
+
     /// Returns the deterministic hit count for a specific rule by UUID, returning 0 if not matched or inactive.
     pub fn count_for_rule(&self, rule_id: &uuid::Uuid) -> usize {
         self.rule_counts.get(rule_id).copied().unwrap_or(0)
@@ -235,22 +255,7 @@ pub fn execute_filtering(
     let multi_matcher = MultiFilterMatcher::new(&prepared);
 
     if line_count == 0 {
-        let mut rule_counts = std::collections::HashMap::with_capacity(filters.len());
-        for rule in filters {
-            rule_counts.insert(rule.id, 0);
-        }
-        return Some(FilterResult {
-            visible_indices: Vec::new(),
-            visible_styles: Vec::new(),
-            visible_filter_matches: Vec::new(),
-            excluded_filter_matches: Vec::new(),
-            filter_counts: vec![0; filter_count],
-            rule_counts,
-            total_matched_lines: 0,
-            widest_visible_text: String::new(),
-            widest_visible_length: 0,
-            widest_visible_source_idx: None,
-        });
+        return Some(FilterResult::empty_for_rules(filters));
     }
 
     // Chunk size for parallel processing (8192 lines per chunk)
@@ -686,4 +691,86 @@ pub fn append_streaming_batch(
         trimmed_count,
         show_only_filtered,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::StreamLogBuffer;
+
+    #[test]
+    fn test_empty_for_rules_initializes_counts_and_streams_first_chunk() {
+        let active_inc = FilterRule {
+            id: uuid::Uuid::new_v4(),
+            text: "ERR".to_string(),
+            case_sensitive: true,
+            active: true,
+            ..Default::default()
+        };
+        let inactive_rule = FilterRule {
+            id: uuid::Uuid::new_v4(),
+            text: "WARN".to_string(),
+            case_sensitive: true,
+            active: false,
+            ..Default::default()
+        };
+        let exclude_rule = FilterRule {
+            id: uuid::Uuid::new_v4(),
+            text: "NOISE".to_string(),
+            case_sensitive: true,
+            exclude: true,
+            active: true,
+            ..Default::default()
+        };
+        let rules = vec![
+            active_inc.clone(),
+            inactive_rule.clone(),
+            exclude_rule.clone(),
+        ];
+
+        let mut res = FilterResult::empty_for_rules(&rules);
+        assert_eq!(res.filter_counts, vec![0; rules.len()]);
+        assert_eq!(res.rule_counts.len(), rules.len());
+        for rule in &rules {
+            assert_eq!(res.rule_counts.get(&rule.id), Some(&0));
+            assert_eq!(res.count_for_rule(&rule.id), 0);
+        }
+        assert!(res.visible_indices.is_empty());
+        assert!(res.visible_styles.is_empty());
+        assert!(res.visible_filter_matches.is_empty());
+        assert!(res.excluded_filter_matches.is_empty());
+        assert_eq!(res.total_matched_lines, 0);
+
+        let empty_stream = StreamLogBuffer::default();
+        let empty_exec =
+            execute_filtering(&empty_stream, &rules, true, None, 1).expect("empty execute");
+        assert_eq!(res.filter_counts, empty_exec.filter_counts);
+        assert_eq!(res.rule_counts, empty_exec.rule_counts);
+        assert_eq!(res.total_matched_lines, empty_exec.total_matched_lines);
+
+        // Stream first burst directly without a prior execute_filtering pass
+        let mut stream = StreamLogBuffer::new(100, 10);
+        stream.append_chunk(vec![
+            "01-01 00:00:00.000 1 1 I Tag: info".to_string(),
+            "01-01 00:00:00.100 1 1 E Tag: ERR first".to_string(),
+            "01-01 00:00:00.200 1 1 E Tag: ERR NOISE suppressed".to_string(),
+            "01-01 00:00:00.300 1 1 W Tag: WARN inactive".to_string(),
+            "01-01 00:00:00.400 1 1 E Tag: ERR second".to_string(),
+        ]);
+
+        let compiled = CompiledStreamFilters::new(&rules);
+        compiled.append_streaming_batch(&mut res, &stream, 0..stream.line_count(), 0, true);
+
+        let expected =
+            execute_filtering(&stream, &rules, true, None, 1).expect("full execute parity");
+        assert_eq!(res.visible_indices, vec![1, 4]);
+        assert_eq!(res.visible_indices, expected.visible_indices);
+        assert_eq!(res.visible_styles, expected.visible_styles);
+        assert_eq!(res.filter_counts, expected.filter_counts);
+        assert_eq!(res.rule_counts, expected.rule_counts);
+        assert_eq!(res.total_matched_lines, expected.total_matched_lines);
+        assert_eq!(res.count_for_rule(&active_inc.id), 3);
+        assert_eq!(res.count_for_rule(&inactive_rule.id), 0);
+        assert_eq!(res.count_for_rule(&exclude_rule.id), 1);
+    }
 }

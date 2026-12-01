@@ -97,7 +97,11 @@ pub fn start_logcat_stream(
     chunk_tx: Sender<Vec<String>>,
     stop_flag: Arc<AtomicBool>,
 ) -> Result<LogcatStreamHandle, AdbError> {
-    let adb_path = super::resolve_adb_path();
+    let adb_path = super::resolve_adb_path_checked().ok_or_else(|| {
+        AdbError::ExecutionFailed(
+            "ADB executable not found in SDK paths or trusted PATH directories".to_string(),
+        )
+    })?;
     let mut cmd = Command::new(adb_path);
     if let Some(serial) = device_serial {
         let s = serial.trim();
