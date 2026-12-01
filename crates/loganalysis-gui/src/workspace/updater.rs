@@ -279,7 +279,10 @@ pub fn parse_semver_core(tag: &str) -> Option<SemVerCore> {
     }
 
     let parse_component = |s: &str| -> Option<u64> {
-        if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        if s.is_empty()
+            || !s.bytes().all(|b| b.is_ascii_digit())
+            || (s.len() > 1 && s.starts_with('0'))
+        {
             return None;
         }
         s.parse::<u64>().ok()
@@ -385,6 +388,86 @@ pub fn validate_release_url(raw: &str) -> Result<String, UpdateError> {
     }
 
     Ok(raw.to_string())
+}
+
+/// Strictly validates an HTTP redirect `Location` returned by the GitHub REST API,
+/// pinning the target host to `api.github.com` over `https://` (or root-relative `/...`)
+/// and rejecting protocol-relative URLs, userinfo, custom ports, fragments, backslashes,
+/// whitespace/control/non-ASCII chars, and dot/encoded-dot traversal segments.
+pub fn validate_github_api_redirect_url(raw: &str) -> Result<String, UpdateError> {
+    if raw.is_empty() || raw.len() > MAX_RELEASE_URL_BYTES {
+        return Err(UpdateError::InvalidUrl(
+            "Redirect URL is empty or exceeds maximum length".to_string(),
+        ));
+    }
+    if !raw.is_ascii()
+        || raw
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return Err(UpdateError::InvalidUrl(
+            "Redirect URL contains non-ASCII, whitespace, or control characters".to_string(),
+        ));
+    }
+    if raw.contains(['#', '\\']) {
+        return Err(UpdateError::InvalidUrl(
+            "Redirect URL contains disallowed fragment or backslash characters".to_string(),
+        ));
+    }
+
+    let (path_and_query, resolved) = if raw.starts_with("//") {
+        return Err(UpdateError::InvalidUrl(
+            "Protocol-relative redirect URLs are not permitted".to_string(),
+        ));
+    } else if raw.starts_with('/') {
+        (raw, format!("https://api.github.com{raw}"))
+    } else if raw
+        .get(..8)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+    {
+        let after_scheme = &raw[8..];
+        let split_idx = after_scheme.find(['/', '?']).unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..split_idx];
+        let rest = &after_scheme[split_idx..];
+
+        if !authority.eq_ignore_ascii_case("api.github.com") {
+            return Err(UpdateError::InvalidUrl(
+                "Redirect URL authority must be api.github.com without userinfo or port"
+                    .to_string(),
+            ));
+        }
+        if !rest.starts_with('/') {
+            return Err(UpdateError::InvalidUrl(
+                "Redirect URL must include a non-empty '/' path".to_string(),
+            ));
+        }
+
+        (rest, format!("https://api.github.com{rest}"))
+    } else {
+        return Err(UpdateError::InvalidUrl(
+            "Redirect URL must use https://api.github.com/ or root-relative / path".to_string(),
+        ));
+    };
+
+    if resolved.len() > MAX_RELEASE_URL_BYTES {
+        return Err(UpdateError::InvalidUrl(
+            "Resolved redirect URL exceeds maximum length".to_string(),
+        ));
+    }
+
+    let (path, _query) = path_and_query
+        .split_once('?')
+        .unwrap_or((path_and_query, ""));
+    if path.split('/').any(|segment| {
+        let decoded = segment.replace("%2e", ".").replace("%2E", ".");
+        decoded == "." || decoded == ".."
+    }) {
+        return Err(UpdateError::InvalidUrl(
+            "Redirect URL path contains relative traversal segments".to_string(),
+        ));
+    }
+
+    Ok(resolved)
 }
 
 /// Sanitizes GitHub release notes into bounded plain text safe for GPUI rendering.
@@ -679,12 +762,7 @@ pub fn load_update_settings_from_path(path: &Path) -> UpdateSettings {
     if settings.version == 0 {
         settings.version = UPDATE_SETTINGS_VERSION;
     }
-    if let Some(etag) = settings.etag.as_deref() {
-        let clean_etag = etag.trim();
-        if clean_etag.is_empty() || clean_etag.chars().any(char::is_control) {
-            settings.etag = None;
-        }
-    }
+    settings.etag = sanitize_header_value(settings.etag.as_deref(), 256);
     if let Some(cached) = settings.cached_latest_release.as_mut() {
         if validate_release_url(&cached.html_url).is_err()
             || parse_semver_core(&cached.tag_name).is_none()
@@ -772,7 +850,10 @@ fn build_ureq_agent(timeout: Duration, max_redirects: u32) -> Result<ureq::Agent
 
 fn sanitize_header_value(raw: Option<&str>, max_len: usize) -> Option<String> {
     let trimmed = raw?.trim();
-    if trimmed.is_empty() || trimmed.len() > max_len || trimmed.chars().any(char::is_control) {
+    if trimmed.is_empty()
+        || trimmed.len() > max_len
+        || !trimmed.bytes().all(|b| (0x20..=0x7e).contains(&b))
+    {
         None
     } else {
         Some(trimmed.to_string())
@@ -889,53 +970,74 @@ pub fn check_github_latest_release(
     now_epoch_secs: u64,
 ) -> Result<(UpdateSettings, UpdateCheckState), UpdateError> {
     let user_agent = format!("LogAnalysis/{current_version}");
-    let agent = build_ureq_agent(timeout, 5)?;
+    let agent = build_ureq_agent(timeout, 0)?;
+    let conditional_etag = build_conditional_etag(&settings).map(str::to_string);
+    let mut current_url = GITHUB_API_LATEST_URL.to_string();
+    let mut redirect_hop = 0usize;
 
-    let mut req = agent
-        .get(GITHUB_API_LATEST_URL)
-        .header("User-Agent", &user_agent)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28");
+    loop {
+        let mut req = agent
+            .get(&current_url)
+            .header("User-Agent", &user_agent)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28");
 
-    if let Some(etag) = build_conditional_etag(&settings) {
-        req = req.header("If-None-Match", etag);
-    }
-
-    let mut response = req
-        .call()
-        .map_err(|e| UpdateError::Network(e.to_string()))?;
-    let status = response.status().as_u16();
-
-    match status {
-        200 => {
-            let new_etag = sanitize_header_value(
-                response.headers().get("etag").and_then(|v| v.to_str().ok()),
-                256,
-            );
-            let bytes = read_bounded_body(&mut response, MAX_GITHUB_RESPONSE_BYTES)?;
-            let release = parse_github_release_json(&bytes)?;
-            settings.last_checked_epoch_secs = Some(now_epoch_secs);
-            settings.etag = new_etag;
-            settings.cached_latest_release = Some(release.clone());
-            let state = classify_release_against_current(release, current_version);
-            Ok((settings, state))
+        if let Some(etag) = conditional_etag.as_deref() {
+            req = req.header("If-None-Match", etag);
         }
-        304 => {
-            let state =
-                resolve_check_outcome_from_304(&mut settings, current_version, now_epoch_secs)?;
-            Ok((settings, state))
+
+        let mut response = req
+            .call()
+            .map_err(|e| UpdateError::Network(e.to_string()))?;
+        let status = response.status().as_u16();
+
+        match status {
+            200 => {
+                let new_etag = sanitize_header_value(
+                    response.headers().get("etag").and_then(|v| v.to_str().ok()),
+                    256,
+                );
+                let bytes = read_bounded_body(&mut response, MAX_GITHUB_RESPONSE_BYTES)?;
+                let release = parse_github_release_json(&bytes)?;
+                settings.last_checked_epoch_secs = Some(now_epoch_secs);
+                settings.etag = new_etag;
+                settings.cached_latest_release = Some(release.clone());
+                let state = classify_release_against_current(release, current_version);
+                return Ok((settings, state));
+            }
+            304 => {
+                let state =
+                    resolve_check_outcome_from_304(&mut settings, current_version, now_epoch_secs)?;
+                return Ok((settings, state));
+            }
+            403 | 429 => {
+                let fallback_release = fetch_fallback_redirect_release(timeout, &user_agent)?;
+                let state = apply_fallback_release_to_settings(
+                    &mut settings,
+                    fallback_release,
+                    current_version,
+                    now_epoch_secs,
+                );
+                return Ok((settings, state));
+            }
+            301 | 302 | 303 | 307 | 308 => {
+                let location = response
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                drop(response);
+                if redirect_hop >= 5 {
+                    return Err(UpdateError::HttpStatus(status));
+                }
+                let Some(loc) = location else {
+                    return Err(UpdateError::MissingRedirectLocation);
+                };
+                current_url = validate_github_api_redirect_url(&loc)?;
+                redirect_hop += 1;
+            }
+            code => return Err(UpdateError::HttpStatus(code)),
         }
-        403 | 429 => {
-            let fallback_release = fetch_fallback_redirect_release(timeout, &user_agent)?;
-            let state = apply_fallback_release_to_settings(
-                &mut settings,
-                fallback_release,
-                current_version,
-                now_epoch_secs,
-            );
-            Ok((settings, state))
-        }
-        code => Err(UpdateError::HttpStatus(code)),
     }
 }
 
@@ -1266,9 +1368,10 @@ mod tests {
         merge_check_outcome_into_settings, merge_loaded_update_settings, next_update_check_gen,
         parse_github_release_json, parse_redirect_location_release, parse_semver_core,
         parse_sha256_sums, platform_asset_name, resolve_check_outcome_from_304,
-        sanitize_release_notes, save_update_settings_serialized_with, save_update_settings_to_path,
-        should_run_auto_check, validate_release_url, ReleaseInfo, SemVerCore, UpdateCheckState,
-        UpdateError, UpdateSettings, MAX_GITHUB_RESPONSE_BYTES, MAX_RELEASE_NOTES_CHARS,
+        sanitize_header_value, sanitize_release_notes, save_update_settings_serialized_with,
+        save_update_settings_to_path, should_run_auto_check, validate_github_api_redirect_url,
+        validate_release_url, ReleaseInfo, SemVerCore, UpdateCheckState, UpdateError,
+        UpdateSettings, MAX_GITHUB_RESPONSE_BYTES, MAX_RELEASE_NOTES_CHARS, MAX_RELEASE_URL_BYTES,
         MAX_UPDATE_SETTINGS_BYTES, UPDATE_CHECK_INTERVAL_SECS, UPDATE_SETTINGS_VERSION,
     };
     use std::sync::atomic::AtomicU64;
@@ -1895,5 +1998,144 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *./LogAnalysis-
         assert!(should_start_manual_update_check(&UpdateCheckState::Error(
             "network timeout".to_string()
         )));
+    }
+
+    #[test]
+    fn test_p2a_3_semver_leading_zeros_etag_normalization_and_api_redirect_pinning() {
+        // 1. SemVer leading-zero rejections vs valid single-digit zero / multi-digit non-zero components
+        assert_eq!(parse_semver_core("0.0.0"), Some(SemVerCore(0, 0, 0)));
+        assert_eq!(parse_semver_core("0.2.6"), Some(SemVerCore(0, 2, 6)));
+        assert_eq!(parse_semver_core("1.10.20"), Some(SemVerCore(1, 10, 20)));
+        for bad in [
+            "v01.02.03",
+            "01.0.0",
+            "1.00.0",
+            "1.2.03",
+            "v0.02.6",
+            "0.2.06",
+            "00.0.1",
+        ] {
+            assert_eq!(parse_semver_core(bad), None, "expected None for {bad:?}");
+        }
+
+        // 2. sanitize_header_value & load_update_settings_from_path ETag normalization/rejection
+        assert_eq!(
+            sanitize_header_value(Some("  \"abc123\"  "), 256).as_deref(),
+            Some("\"abc123\"")
+        );
+        assert_eq!(sanitize_header_value(Some("   "), 256), None);
+        assert_eq!(sanitize_header_value(Some("étag"), 256), None);
+        assert_eq!(sanitize_header_value(Some("abc\u{007f}"), 256), None);
+        assert_eq!(sanitize_header_value(Some("\"abc\n\""), 256), None);
+        let max_etag = "a".repeat(256);
+        assert_eq!(
+            sanitize_header_value(Some(&max_etag), 256).as_deref(),
+            Some(max_etag.as_str())
+        );
+        let over_etag = "a".repeat(257);
+        assert_eq!(sanitize_header_value(Some(&over_etag), 256), None);
+
+        let dir = TempDir::new().unwrap();
+        let settings_path = dir.path().join("update_settings.json");
+        let valid_cached_release = ReleaseInfo {
+            tag_name: "v0.2.6".to_string(),
+            html_url: "https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.6".to_string(),
+            body: None,
+            published_at: None,
+            assets: Vec::new(),
+        };
+
+        let padded_settings = UpdateSettings {
+            version: UPDATE_SETTINGS_VERSION,
+            etag: Some("  \"abc123\"  ".to_string()),
+            cached_latest_release: Some(valid_cached_release.clone()),
+            ..Default::default()
+        };
+        save_update_settings_to_path(&settings_path, &padded_settings).unwrap();
+        let loaded_padded = load_update_settings_from_path(&settings_path);
+        assert_eq!(loaded_padded.etag.as_deref(), Some("\"abc123\""));
+
+        for bad_etag in ["étag".to_string(), "\"abc\r\n\"".to_string(), over_etag] {
+            let poisoned_etag_settings = UpdateSettings {
+                version: UPDATE_SETTINGS_VERSION,
+                etag: Some(bad_etag.clone()),
+                cached_latest_release: Some(valid_cached_release.clone()),
+                ..Default::default()
+            };
+            save_update_settings_to_path(&settings_path, &poisoned_etag_settings).unwrap();
+            let loaded = load_update_settings_from_path(&settings_path);
+            assert_eq!(
+                loaded.etag, None,
+                "expected poisoned etag {bad_etag:?} to be stripped"
+            );
+            assert_eq!(
+                loaded.cached_latest_release,
+                Some(valid_cached_release.clone())
+            );
+        }
+
+        // 3. validate_github_api_redirect_url host pinning, normalization, and rejection rules
+        assert_eq!(
+            validate_github_api_redirect_url(
+                "https://api.github.com/repositories/1/releases/latest"
+            ),
+            Ok("https://api.github.com/repositories/1/releases/latest".to_string())
+        );
+        assert_eq!(
+            validate_github_api_redirect_url(
+                "HTTPS://API.GITHUB.COM/repositories/1/releases/latest"
+            ),
+            Ok("https://api.github.com/repositories/1/releases/latest".to_string())
+        );
+        assert_eq!(
+            validate_github_api_redirect_url(
+                "https://api.github.com/repos/hwanjongyu/LogAnalysis/releases/latest?per_page=1"
+            ),
+            Ok(
+                "https://api.github.com/repos/hwanjongyu/LogAnalysis/releases/latest?per_page=1"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            validate_github_api_redirect_url("/repos/hwanjongyu/LogAnalysis/releases/latest"),
+            Ok("https://api.github.com/repos/hwanjongyu/LogAnalysis/releases/latest".to_string())
+        );
+
+        let oversized_rel = format!("/{}", "a".repeat(MAX_RELEASE_URL_BYTES));
+        let oversized_resolved_rel = format!("/{}", "a".repeat(MAX_RELEASE_URL_BYTES - 10));
+        for bad_url in [
+            "",
+            "http://api.github.com/repos/hwanjongyu/LogAnalysis/releases/latest",
+            "https://github.com/hwanjongyu/LogAnalysis/releases/latest",
+            "https://evil.com/repos/hwanjongyu/LogAnalysis/releases/latest",
+            "//evil.com/repos/hwanjongyu/LogAnalysis/releases/latest",
+            "https://user@api.github.com/repos/hwanjongyu/LogAnalysis/releases/latest",
+            "https://api.github.com:8443/repos/hwanjongyu/LogAnalysis/releases/latest",
+            "https://api.github.com:443/repos/hwanjongyu/LogAnalysis/releases/latest",
+            "https://api.github.com/repos/hwanjongyu/LogAnalysis/releases/latest#frag",
+            "/repos/hwanjongyu/LogAnalysis/releases/latest#frag",
+            r"https://api.github.com/repos\hwanjongyu/LogAnalysis/releases/latest",
+            r"/repos\evil",
+            "https://api.github.com/repos/./releases/latest",
+            "https://api.github.com/repos/../releases/latest",
+            "/repos/%2e/releases/latest",
+            "/repos/%2E%2e/releases/latest",
+            "/repos/.%2e/releases/latest",
+            "/repos/%2e./releases/latest",
+            "https://api.github.com",
+            " https://api.github.com/repositories/1/releases/latest",
+            "https://api.github.com/repositories/1\n/releases/latest",
+            "https://api.github.com/repositories/é",
+            &oversized_rel,
+            &oversized_resolved_rel,
+        ] {
+            assert!(
+                matches!(
+                    validate_github_api_redirect_url(bad_url),
+                    Err(UpdateError::InvalidUrl(_))
+                ),
+                "expected InvalidUrl for {bad_url:?}"
+            );
+        }
     }
 }

@@ -269,6 +269,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Create Release Staging Directory
         run: mkdir -p release-assets
@@ -285,6 +287,11 @@ jobs:
           echo "==> Generating SHA256SUMS.txt..."
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: Attest Build Provenance (SLSA)
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: 'release-assets/*'
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3

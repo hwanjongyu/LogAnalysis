@@ -3034,7 +3034,6 @@ dependencies = [
 name = "loganalysis-gui"
 version = "0.2.6"
 dependencies = [
- "anyhow",
  "crossbeam-channel",
  "gpui",
  "loganalysis-core",

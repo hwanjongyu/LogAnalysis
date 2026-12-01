@@ -73,6 +73,7 @@ pub fn generate_html_report(options: &HtmlReportOptions) -> String {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; object-src 'none'; form-action 'none'; frame-ancestors 'none';">
 <title>LogAnalysis Incident Report - {escaped_filename}</title>
 <style>
 :root {{
@@ -617,5 +618,28 @@ mod tests {
         assert!(html.contains("clearTimeout(btn._copyTimer)"));
         assert!(html.contains("btn.textContent = '📋 Copy'"));
         assert!(!html.contains("const orig = btn.textContent"));
+    }
+
+    #[test]
+    fn test_html_report_contains_strict_offline_csp_meta_in_head() {
+        let options = HtmlReportOptions {
+            file_name: "csp.log".into(),
+            total_lines: 1,
+            bookmarks: Vec::new(),
+        };
+
+        let html = generate_html_report(&options);
+        let head_start = html.find("<head>").expect("<head> present");
+        let head_end = html.find("</head>").expect("</head> present");
+        let head_section = &html[head_start..head_end];
+
+        let expected_csp = r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; object-src 'none'; form-action 'none'; frame-ancestors 'none';">"#;
+        let viewport_pos = head_section
+            .find(r#"<meta name="viewport" content="width=device-width, initial-scale=1.0">"#)
+            .expect("viewport meta inside <head>");
+        let csp_pos = head_section
+            .find(expected_csp)
+            .expect("strict offline CSP meta inside <head>");
+        assert!(csp_pos > viewport_pos);
     }
 }

@@ -1976,51 +1976,7 @@ impl LogAnalysisWorkspace {
     pub fn toggle_eps_timeline(&mut self, cx: &mut Context<Self>) {
         self.is_timeline_visible = !self.is_timeline_visible;
         if self.is_timeline_visible && self.timeline_data.is_none() {
-            if let (Some(src_ref), Some(filter_res)) =
-                (self.log_source.clone(), self.filter_result.clone())
-            {
-                if self.handle_truncated_source_if_detected(&src_ref, false, cx) {
-                    return;
-                }
-                let source_gen = self.primary_source_gen;
-                let filter_gen = self.filter_cancel_gen.load(Ordering::SeqCst);
-                let analytics_gen = self.analytics_cancel_gen.load(Ordering::SeqCst);
-
-                cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-                    let bg_executor = cx.background_executor().clone();
-                    let mut async_cx = cx.clone();
-
-                    async move {
-                        let timeline = bg_executor
-                            .spawn(async move {
-                                Arc::new(EpsTimelineData::compute(
-                                    &*src_ref,
-                                    &filter_res.visible_indices,
-                                    &filter_res.visible_styles,
-                                    80,
-                                ))
-                            })
-                            .await;
-
-                        let _ = this.update(&mut async_cx, |workspace, cx| {
-                            if workspace.is_timeline_visible
-                                && workspace.filter_cancel_gen.load(Ordering::SeqCst) == filter_gen
-                                && adb::is_stream_analytics_result_current(
-                                    workspace.analytics_cancel_gen.load(Ordering::SeqCst),
-                                    analytics_gen,
-                                    workspace.primary_source_gen,
-                                    source_gen,
-                                    workspace.log_source.is_some(),
-                                )
-                            {
-                                workspace.timeline_data = Some(timeline);
-                                cx.notify();
-                            }
-                        });
-                    }
-                })
-                .detach();
-            }
+            self.update_analytics_data_async(cx);
         }
         self.status_text = if self.is_timeline_visible {
             "Throughput Timeline Ribbon: ON".into()

@@ -1,4 +1,5 @@
 use crate::constants::parse_color_spec;
+use crate::error::FilterError;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -120,21 +121,25 @@ pub fn deduplicate_filter_tab_ids(tabs: &mut [FilterTabData]) {
 /// 1. Single tab object: `{"name": "...", "enabled": true, "filters": [...]}`
 /// 2. Array of tab objects: `[{"name": "...", "filters": [...]}, ...]`
 /// 3. Array of raw filter rules: `[{...rule...}, ...]`
-pub fn parse_filters_json(json_str: &str) -> Result<Vec<FilterTabData>, serde_json::Error> {
-    let val: serde_json::Value = serde_json::from_str(json_str)?;
+pub fn parse_filters_json(json_str: &str) -> Result<Vec<FilterTabData>, FilterError> {
+    let val: serde_json::Value =
+        serde_json::from_str(json_str).map_err(|e| FilterError::JsonError(e.to_string()))?;
     let mut tabs = match val {
         serde_json::Value::Object(_) => {
-            let tab: FilterTabData = serde_json::from_value(val)?;
+            let tab: FilterTabData =
+                serde_json::from_value(val).map_err(|e| FilterError::JsonError(e.to_string()))?;
             vec![tab]
         }
         serde_json::Value::Array(arr) => {
             if arr.iter().any(|v| {
                 v.get("filters").is_some() || (v.get("name").is_some() && v.get("text").is_none())
             }) {
-                serde_json::from_value(serde_json::Value::Array(arr))?
+                serde_json::from_value(serde_json::Value::Array(arr))
+                    .map_err(|e| FilterError::JsonError(e.to_string()))?
             } else {
                 let filters: Vec<FilterRule> =
-                    serde_json::from_value(serde_json::Value::Array(arr))?;
+                    serde_json::from_value(serde_json::Value::Array(arr))
+                        .map_err(|e| FilterError::JsonError(e.to_string()))?;
                 vec![FilterTabData {
                     name: "Imported Filters".to_string(),
                     enabled: true,
@@ -144,7 +149,11 @@ pub fn parse_filters_json(json_str: &str) -> Result<Vec<FilterTabData>, serde_js
                 }]
             }
         }
-        _ => return Err(serde::de::Error::custom("Expected JSON object or array")),
+        _ => {
+            return Err(FilterError::JsonError(
+                "Expected JSON object or array".to_string(),
+            ))
+        }
     };
     deduplicate_filter_tab_ids(&mut tabs);
     Ok(tabs)
@@ -254,5 +263,26 @@ mod tests {
         assert_eq!(only_name_tabs.len(), 1);
         assert_eq!(only_name_tabs[0].name, "OnlyName");
         assert!(only_name_tabs[0].filters.is_empty());
+    }
+
+    #[test]
+    fn test_parse_filters_json_returns_filter_error_json_error_on_invalid_inputs() {
+        for bad_json in [
+            "",
+            "{not valid json",
+            "42",
+            "null",
+            "true",
+            r#""just a string""#,
+            r#"{"name": 123}"#,
+            r#"[{"text": 42}]"#,
+        ] {
+            let err = parse_filters_json(bad_json)
+                .expect_err(&format!("expected FilterError::JsonError for {bad_json:?}"));
+            assert!(
+                matches!(err, FilterError::JsonError(_)),
+                "expected FilterError::JsonError for {bad_json:?}, got {err:?}"
+            );
+        }
     }
 }

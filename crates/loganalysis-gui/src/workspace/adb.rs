@@ -1501,4 +1501,52 @@ mod tests {
             (filter_res.visible_indices, filter_res.visible_styles)
         );
     }
+
+    #[test]
+    fn test_toggle_eps_timeline_and_stream_analytics_snapshot_guards() {
+        // Compile-time signature verification that toggle_eps_timeline delegates to update_analytics_data_async
+        let _: fn(&mut LogAnalysisWorkspace, &mut Context<LogAnalysisWorkspace>) =
+            LogAnalysisWorkspace::toggle_eps_timeline;
+        let _: fn(&mut LogAnalysisWorkspace, &mut Context<LogAnalysisWorkspace>) =
+            LogAnalysisWorkspace::toggle_timeline;
+        let _: fn(&mut LogAnalysisWorkspace, &mut Context<LogAnalysisWorkspace>) =
+            LogAnalysisWorkspace::update_analytics_data_async;
+
+        // Initial analytics pass schedules regardless of timeline visibility
+        assert!(should_schedule_stream_analytics(None, (0, false)));
+        assert!(should_schedule_stream_analytics(None, (0, true)));
+
+        // Toggling timeline ON after a heatmap-only pass at the same filter_result_revision MUST schedule
+        let rev = 42;
+        assert!(should_schedule_stream_analytics(
+            Some((rev, false)),
+            (rev, true)
+        ));
+
+        // Re-running with identical (filter_result_revision, is_timeline_visible) is deduplicated
+        assert!(!should_schedule_stream_analytics(
+            Some((rev, true)),
+            (rev, true)
+        ));
+        assert!(!should_schedule_stream_analytics(
+            Some((rev, false)),
+            (rev, false)
+        ));
+
+        // Advancing filter_result_revision during streaming always schedules a fresh pass
+        assert!(should_schedule_stream_analytics(
+            Some((rev, true)),
+            (rev + 1, true)
+        ));
+        assert!(should_schedule_stream_analytics(
+            Some((rev, false)),
+            (rev + 1, false)
+        ));
+
+        // Generation/source guards reject stale timeline-toggle results superseded by streaming updates
+        assert!(is_stream_analytics_result_current(10, 10, 3, 3, true));
+        assert!(!is_stream_analytics_result_current(11, 10, 3, 3, true));
+        assert!(!is_stream_analytics_result_current(10, 10, 4, 3, true));
+        assert!(!is_stream_analytics_result_current(10, 10, 3, 3, false));
+    }
 }

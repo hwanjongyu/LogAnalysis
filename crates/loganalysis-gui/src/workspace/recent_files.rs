@@ -223,6 +223,13 @@ where
     }
 }
 
+/// Returns `true` for Windows UNC, verbatim/device namespace (`\\...`), or
+/// network-share (`//...`) paths so `Path::exists()` never probes SMB shares.
+pub(crate) fn is_network_unc_path(path: &std::path::Path) -> bool {
+    let raw = path.to_string_lossy();
+    raw.starts_with(r"\\") || raw.starts_with("//")
+}
+
 /// Loads up to `MAX_RECENT_FILES` existing recent file paths from a JSON file at `path`.
 /// Nonexistent entries and malformed/unreadable/oversized JSON files resolve to an empty/filtered list.
 pub fn load_recent_files_from_path(path: &std::path::Path) -> Vec<std::path::PathBuf> {
@@ -230,7 +237,7 @@ pub fn load_recent_files_from_path(path: &std::path::Path) -> Vec<std::path::Pat
         if let Ok(paths) = serde_json::from_str::<Vec<std::path::PathBuf>>(&data) {
             return paths
                 .into_iter()
-                .filter(|p| p.exists())
+                .filter(|p| !is_network_unc_path(p) && p.exists())
                 .take(MAX_RECENT_FILES)
                 .collect();
         }
@@ -284,7 +291,7 @@ pub(crate) fn save_recent_files_serialized(files: &[std::path::PathBuf], save_ge
 #[cfg(test)]
 mod tests {
     use super::{
-        load_recent_files_from_path, push_recent_path, remove_recent_path,
+        is_network_unc_path, load_recent_files_from_path, push_recent_path, remove_recent_path,
         save_recent_files_to_path, MAX_RECENT_FILES,
     };
     use std::path::PathBuf;
@@ -502,5 +509,48 @@ mod tests {
             config_file_path_from_env_for_os("recent.json", true, |_| None),
             None
         );
+    }
+
+    #[test]
+    fn test_is_network_unc_path_and_load_recent_files_filters_unc() {
+        use std::path::Path;
+
+        for unc in [
+            r"\\server\share\a.log",
+            r"\\?\UNC\server\share\a.log",
+            r"\\.\pipe\foo",
+            "//server/share/a.log",
+        ] {
+            assert!(
+                is_network_unc_path(Path::new(unc)),
+                "expected is_network_unc_path({unc:?}) == true"
+            );
+        }
+
+        for local in ["/var/log/a.log", r"C:\logs\a.log", "relative/path.log"] {
+            assert!(
+                !is_network_unc_path(Path::new(local)),
+                "expected is_network_unc_path({local:?}) == false"
+            );
+        }
+
+        let dir = TempDir::new().expect("create temp dir");
+        let existing_local = dir.path().join("local.log");
+        let missing_local = dir.path().join("missing.log");
+        std::fs::write(&existing_local, b"ok").unwrap();
+
+        let store_path = dir.path().join("recent_files.json");
+        let entries = vec![
+            PathBuf::from(r"\\server\share\a.log"),
+            PathBuf::from(r"\\?\UNC\server\share\a.log"),
+            PathBuf::from(r"\\.\pipe\foo"),
+            PathBuf::from("//server/share/a.log"),
+            missing_local,
+            existing_local.clone(),
+        ];
+        save_recent_files_to_path(&store_path, &entries).expect("save should succeed");
+
+        let loaded = load_recent_files_from_path(&store_path);
+        assert_eq!(loaded, vec![existing_local]);
     }
 }

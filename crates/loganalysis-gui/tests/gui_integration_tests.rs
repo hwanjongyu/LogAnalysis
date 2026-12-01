@@ -2174,7 +2174,11 @@ fn test_workflows_pin_immutable_40_char_shas_and_least_privilege_permissions() {
     };
 
     verify_pinned_uses("ci.yml", &ci_yml, 4);
-    verify_pinned_uses("release.yml", &release_yml, 18);
+    verify_pinned_uses("release.yml", &release_yml, 19);
+    assert!(
+        release_yml.contains("actions/attest-build-provenance@"),
+        "release.yml must run SLSA build provenance attestation"
+    );
     assert!(
         release_yml.contains("cargo audit"),
         "release.yml preflight must run `cargo audit`"
@@ -2196,6 +2200,8 @@ fn test_workflows_pin_immutable_40_char_shas_and_least_privilege_permissions() {
         let mut current_job: Option<String> = None;
         let mut top_level_contents_read = false;
         let mut contents_write_locations: Vec<(String, Option<String>)> = Vec::new();
+        let mut id_token_write_locations: Vec<(String, Option<String>)> = Vec::new();
+        let mut attestations_write_locations: Vec<(String, Option<String>)> = Vec::new();
 
         for raw_line in content.lines() {
             let trimmed = raw_line.trim();
@@ -2221,12 +2227,23 @@ fn test_workflows_pin_immutable_40_char_shas_and_least_privilege_permissions() {
             if code_only == "contents: write" {
                 contents_write_locations.push((top_section.clone(), current_job.clone()));
             }
+            if code_only == "id-token: write" {
+                id_token_write_locations.push((top_section.clone(), current_job.clone()));
+            }
+            if code_only == "attestations: write" {
+                attestations_write_locations.push((top_section.clone(), current_job.clone()));
+            }
         }
 
-        (top_level_contents_read, contents_write_locations)
+        (
+            top_level_contents_read,
+            contents_write_locations,
+            id_token_write_locations,
+            attestations_write_locations,
+        )
     };
 
-    let (ci_top_read, ci_writes) = inspect_permissions(&ci_yml);
+    let (ci_top_read, ci_writes, ci_id_tokens, ci_attestations) = inspect_permissions(&ci_yml);
     assert!(
         ci_top_read,
         "ci.yml must declare top-level `permissions: contents: read`"
@@ -2235,15 +2252,32 @@ fn test_workflows_pin_immutable_40_char_shas_and_least_privilege_permissions() {
         ci_writes.is_empty(),
         "ci.yml must never grant `contents: write`, found: {ci_writes:?}"
     );
+    assert!(
+        ci_id_tokens.is_empty(),
+        "ci.yml must never grant `id-token: write`, found: {ci_id_tokens:?}"
+    );
+    assert!(
+        ci_attestations.is_empty(),
+        "ci.yml must never grant `attestations: write`, found: {ci_attestations:?}"
+    );
 
-    let (rel_top_read, rel_writes) = inspect_permissions(&release_yml);
+    let (rel_top_read, rel_writes, rel_id_tokens, rel_attestations) =
+        inspect_permissions(&release_yml);
     assert!(
         rel_top_read,
         "release.yml must declare top-level `permissions: contents: read`"
     );
+    let expected_publish_scope = vec![("jobs".to_string(), Some("publish-release".to_string()))];
     assert_eq!(
-        rel_writes,
-        vec![("jobs".to_string(), Some("publish-release".to_string()))],
+        rel_writes, expected_publish_scope,
         "release.yml must scope `contents: write` exclusively to the `publish-release` job"
+    );
+    assert_eq!(
+        rel_id_tokens, expected_publish_scope,
+        "release.yml must scope `id-token: write` exclusively to the `publish-release` job"
+    );
+    assert_eq!(
+        rel_attestations, expected_publish_scope,
+        "release.yml must scope `attestations: write` exclusively to the `publish-release` job"
     );
 }

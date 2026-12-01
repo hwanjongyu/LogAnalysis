@@ -1,5 +1,7 @@
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -172,8 +174,11 @@ pub fn run_command_with_timeout(mut cmd: Command, timeout: Duration) -> Result<V
     };
 
     let (tx, rx) = crossbeam_channel::bounded::<Vec<u8>>(128);
+    let reader_started = Arc::new(AtomicBool::new(false));
+    let reader_started_clone = Arc::clone(&reader_started);
     let reader_handle = thread::spawn(move || {
         let mut buf = [0u8; 4096];
+        reader_started_clone.store(true, Ordering::Release);
         loop {
             match stdout_pipe.read(&mut buf) {
                 Ok(0) => break,
@@ -236,6 +241,45 @@ pub fn run_command_with_timeout(mut cmd: Command, timeout: Duration) -> Result<V
                                 Err(crossbeam_channel::TryRecvError::Disconnected) => {
                                     pipe_disconnected = true;
                                     break;
+                                }
+                            }
+                        }
+
+                        // Wait briefly for the reader thread to enter its read loop if the
+                        // child exited immediately under scheduler load before the worker ran.
+                        if !pipe_disconnected && !reader_started.load(Ordering::Acquire) {
+                            let startup_deadline = Instant::now()
+                                + timeout
+                                    .saturating_sub(start_time.elapsed())
+                                    .min(Duration::from_millis(25));
+                            while !pipe_disconnected && !reader_started.load(Ordering::Acquire) {
+                                let Some(step) =
+                                    startup_deadline.checked_duration_since(Instant::now())
+                                else {
+                                    break;
+                                };
+                                if step.is_zero() {
+                                    break;
+                                }
+                                match rx.recv_timeout(step.min(Duration::from_millis(2))) {
+                                    Ok(chunk) => {
+                                        if output.len().saturating_add(chunk.len())
+                                            > MAX_ADB_COMMAND_OUTPUT_BYTES
+                                        {
+                                            return Err(abort_output_limit(
+                                                child,
+                                                rx,
+                                                reader_handle,
+                                                pipe_disconnected,
+                                            ));
+                                        }
+                                        output.extend_from_slice(&chunk);
+                                    }
+                                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                                        pipe_disconnected = true;
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -375,6 +419,39 @@ mod tests {
         let out = run_command_with_timeout(cmd, Duration::from_secs(5))
             .expect("fast command should succeed");
         assert_eq!(String::from_utf8_lossy(&out).trim(), "adb-ok");
+    }
+
+    #[test]
+    fn test_run_command_with_timeout_fast_exiting_multiline_repeated() {
+        for iteration in 0..50 {
+            #[cfg(unix)]
+            let cmd = {
+                let mut c = Command::new("sh");
+                c.args(["-c", "printf 'line-1\\nline-2\\nline-3\\n'"]);
+                c
+            };
+            #[cfg(windows)]
+            let cmd = {
+                let mut c = Command::new("cmd");
+                c.args(["/C", "(echo line-1& echo line-2& echo line-3)"]);
+                c
+            };
+
+            let out = run_command_with_timeout(cmd, Duration::from_secs(5))
+                .unwrap_or_else(|e| panic!("iteration {iteration} failed: {e:?}"));
+
+            #[cfg(unix)]
+            assert_eq!(
+                out, b"line-1\nline-2\nline-3\n",
+                "iteration {iteration} dropped fast-exiting stdout bytes"
+            );
+            #[cfg(windows)]
+            assert_eq!(
+                String::from_utf8_lossy(&out).lines().collect::<Vec<_>>(),
+                vec!["line-1", "line-2", "line-3"],
+                "iteration {iteration} dropped fast-exiting stdout lines"
+            );
+        }
     }
 
     #[test]
