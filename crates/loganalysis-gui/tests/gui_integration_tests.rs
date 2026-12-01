@@ -2119,3 +2119,116 @@ fn test_smart_adb_autoscroll_contracts() {
     );
     assert_eq!(calculate_jump_to_live_bottom_offset(false), px(14.0));
 }
+
+#[test]
+fn test_workflows_pin_immutable_40_char_shas_and_least_privilege_permissions() {
+    use std::path::Path;
+
+    let workflows_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
+    let ci_yml = std::fs::read_to_string(workflows_dir.join("ci.yml"))
+        .expect("read .github/workflows/ci.yml");
+    let release_yml = std::fs::read_to_string(workflows_dir.join("release.yml"))
+        .expect("read .github/workflows/release.yml");
+
+    let verify_pinned_uses = |workflow_name: &str, content: &str, expected_count: usize| {
+        let mut uses_count = 0usize;
+        for (idx, raw_line) in content.lines().enumerate() {
+            let line_no = idx + 1;
+            let trimmed = raw_line.trim_start();
+            if trimmed.starts_with('#') {
+                continue;
+            }
+            let after_dash = trimmed.strip_prefix("- ").unwrap_or(trimmed).trim_start();
+            let Some(rest) = after_dash.strip_prefix("uses:") else {
+                continue;
+            };
+            uses_count += 1;
+
+            let value = rest.trim();
+            let (action_ref, tag_comment) = value.split_once('#').unwrap_or_else(|| {
+                panic!(
+                    "{workflow_name}:{line_no}: `uses:` entry '{value}' must include '# <tag>' comment"
+                )
+            });
+            assert!(
+                !tag_comment.trim().is_empty(),
+                "{workflow_name}:{line_no}: `# <tag>` comment must be non-empty"
+            );
+
+            let (action_name, sha) = action_ref.trim().split_once('@').unwrap_or_else(|| {
+                panic!("{workflow_name}:{line_no}: `uses:` entry '{value}' missing '@<sha>'")
+            });
+            assert!(
+                action_name.contains('/') && !action_name.chars().any(char::is_whitespace),
+                "{workflow_name}:{line_no}: invalid action name '{action_name}'"
+            );
+            assert!(
+                sha.len() == 40 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "{workflow_name}:{line_no}: action '{action_name}' must pin a 40-char lowercase hex SHA, found '@{sha}'"
+            );
+        }
+        assert_eq!(
+            uses_count, expected_count,
+            "{workflow_name}: unexpected number of `uses:` entries"
+        );
+    };
+
+    verify_pinned_uses("ci.yml", &ci_yml, 4);
+    verify_pinned_uses("release.yml", &release_yml, 17);
+
+    let inspect_permissions = |content: &str| {
+        let mut top_section = String::new();
+        let mut current_job: Option<String> = None;
+        let mut top_level_contents_read = false;
+        let mut contents_write_locations: Vec<(String, Option<String>)> = Vec::new();
+
+        for raw_line in content.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let indent = raw_line.len() - raw_line.trim_start().len();
+
+            if indent == 0 {
+                top_section = trimmed.trim_end_matches(':').to_string();
+                current_job = None;
+                continue;
+            }
+            if top_section == "jobs" && indent == 2 && trimmed.ends_with(':') {
+                current_job = Some(trimmed.trim_end_matches(':').to_string());
+                continue;
+            }
+
+            let code_only = trimmed.split('#').next().unwrap_or("").trim();
+            if code_only == "contents: read" && top_section == "permissions" && indent == 2 {
+                top_level_contents_read = true;
+            }
+            if code_only == "contents: write" {
+                contents_write_locations.push((top_section.clone(), current_job.clone()));
+            }
+        }
+
+        (top_level_contents_read, contents_write_locations)
+    };
+
+    let (ci_top_read, ci_writes) = inspect_permissions(&ci_yml);
+    assert!(
+        ci_top_read,
+        "ci.yml must declare top-level `permissions: contents: read`"
+    );
+    assert!(
+        ci_writes.is_empty(),
+        "ci.yml must never grant `contents: write`, found: {ci_writes:?}"
+    );
+
+    let (rel_top_read, rel_writes) = inspect_permissions(&release_yml);
+    assert!(
+        rel_top_read,
+        "release.yml must declare top-level `permissions: contents: read`"
+    );
+    assert_eq!(
+        rel_writes,
+        vec![("jobs".to_string(), Some("publish-release".to_string()))],
+        "release.yml must scope `contents: write` exclusively to the `publish-release` job"
+    );
+}

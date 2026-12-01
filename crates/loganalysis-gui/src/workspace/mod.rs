@@ -93,6 +93,8 @@ pub const WORKSPACE_DEFAULTS: WorkspaceDefaults = WorkspaceDefaults {
 pub struct LogAnalysisWorkspace {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) log_source: Option<Arc<ActiveLogSource>>,
+    pub(crate) primary_source_truncated: bool,
+    pub(crate) secondary_source_truncated: bool,
     pub(crate) primary_source_gen: u64,
     pub(crate) filter_result: Option<Arc<FilterResult>>,
     pub(crate) filter_result_revision: u64,
@@ -532,6 +534,8 @@ impl LogAnalysisWorkspace {
         let mut workspace = Self {
             focus_handle: cx.focus_handle(),
             log_source: None,
+            primary_source_truncated: false,
+            secondary_source_truncated: false,
             primary_source_gen: 0,
             filter_result: None,
             filter_result_revision: 0,
@@ -735,6 +739,7 @@ impl LogAnalysisWorkspace {
         }
         let gen_id = self.advance_primary_source_gen();
         self.log_source = None;
+        self.primary_source_truncated = false;
         self.active_file_name = None;
         self.reset_derived_log_state();
         gen_id
@@ -771,6 +776,7 @@ impl LogAnalysisWorkspace {
                     match open_result {
                         Ok(buf) => {
                             let arc_buf = Arc::new(ActiveLogSource::File(buf));
+                            workspace.primary_source_truncated = false;
                             workspace.log_source = Some(arc_buf.clone());
                             workspace.active_file_name = Some(file_name);
                             workspace.add_recent_file_async(path_buf.clone(), cx);
@@ -795,22 +801,34 @@ impl LogAnalysisWorkspace {
     }
 
     /// Checks if an mmap-backed source has shrunk on disk below its mapped byte length.
-    /// When detected, logs a warning, surfaces a recovery hint in `status_text`, notifies the UI,
-    /// and returns `true` so callers abort before reading potentially invalidated memory mappings.
+    /// When detected, logs a warning once per truncation transition, surfaces a recovery hint in `status_text`,
+    /// notifies the UI, and returns `true` so callers abort before reading potentially invalidated memory mappings.
     pub(crate) fn handle_truncated_source_if_detected(
         &mut self,
         source: &ActiveLogSource,
         is_secondary: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !source.is_truncated_on_disk() {
+        let was_latched = if is_secondary {
+            self.secondary_source_truncated
+        } else {
+            self.primary_source_truncated
+        };
+        if !was_latched && !source.is_truncated_on_disk() {
             return false;
         }
-        let pane_label = if is_secondary { "secondary" } else { "primary" };
-        crate::logging::log_event(
-            "WARN",
-            &format!("Detected on-disk truncation for {pane_label} mmap source; aborting read"),
-        );
+        if is_secondary {
+            self.secondary_source_truncated = true;
+        } else {
+            self.primary_source_truncated = true;
+        }
+        if !was_latched {
+            let pane_label = if is_secondary { "secondary" } else { "primary" };
+            crate::logging::log_event(
+                "WARN",
+                &format!("Detected on-disk truncation for {pane_label} mmap source; aborting read"),
+            );
+        }
         self.status_text = if is_secondary {
             "⚠ Secondary source file was truncated on disk — reopen the secondary file".into()
         } else {
@@ -2268,6 +2286,9 @@ fn resolve_last_flat_match(
     source_idx: usize,
     compiled: &CompiledStreamFilters,
 ) -> Option<usize> {
+    if source.is_truncated_on_disk() {
+        return None;
+    }
     let raw_line = source.get_raw_line(source_idx)?;
     let mut matched_indices = smallvec::SmallVec::<[usize; 8]>::new();
     compiled
@@ -2834,5 +2855,54 @@ mod tests {
         assert!(!should_snap_auto_scroll_on_down_row(true, 8, 10));
         assert!(should_snap_auto_scroll_on_down_row(true, 9, 10));
         assert!(should_snap_auto_scroll_on_down_row(true, 0, 1));
+    }
+
+    #[test]
+    fn test_resolve_last_flat_match_mmap_truncation_guard() {
+        use super::resolve_last_flat_match;
+        use loganalysis_core::FileLogBuffer;
+        use std::io::Write;
+        use tempfile::NamedTempFile;
+
+        let mut tmp = NamedTempFile::new().expect("create multi-page temp log");
+        let mut total_bytes = 0usize;
+        for i in 0..500 {
+            let payload = if i == 400 {
+                "Fatal crash on later page"
+            } else {
+                "Normal background tick"
+            };
+            let line = format!(
+                "11-06 18:00:{:02}.{:03} 1000 1000 I StatusTag: {payload} {i:04}\n",
+                (i / 100) % 60,
+                i % 1000
+            );
+            total_bytes += line.len();
+            tmp.write_all(line.as_bytes()).expect("write logcat line");
+        }
+        tmp.flush().expect("flush temp log");
+        assert!(
+            total_bytes > 16 * 1024,
+            "fixture must exceed 16 KiB (>4 OS pages), got {total_bytes} bytes"
+        );
+
+        let src = ActiveLogSource::File(FileLogBuffer::open_mmap(tmp.path()).expect("open_mmap"));
+        assert!(!src.is_truncated_on_disk());
+
+        let rules = vec![FilterRule {
+            text: "Fatal crash".to_string(),
+            active: true,
+            ..Default::default()
+        }];
+        let compiled = CompiledStreamFilters::new(&rules);
+
+        assert_eq!(resolve_last_flat_match(&src, 400, &compiled), Some(0));
+        assert_eq!(resolve_last_flat_match(&src, 10, &compiled), None);
+
+        tmp.as_file_mut().set_len(0).expect("truncate temp log");
+        tmp.as_file_mut().sync_all().expect("sync truncated log");
+        assert!(src.is_truncated_on_disk());
+
+        assert_eq!(resolve_last_flat_match(&src, 400, &compiled), None);
     }
 }

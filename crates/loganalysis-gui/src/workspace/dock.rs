@@ -108,6 +108,9 @@ pub fn apply_facet_filter_to_tab(tab: &mut FilterTabData, tag: &str, is_exclude:
 
 /// Computes the top 7 tag facets by fast-sampling up to 25,000 lines from `source`.
 pub fn compute_facet_tags(source: &ActiveLogSource) -> Vec<(String, usize)> {
+    if source.is_truncated_on_disk() {
+        return Vec::new();
+    }
     let total = source.line_count();
     if total == 0 {
         return Vec::new();
@@ -456,5 +459,50 @@ mod tests {
             clamp_filter_dock_width(DEFAULT_FILTER_DOCK_WIDTH, over_shrink_delta),
             MIN_FILTER_DOCK_WIDTH
         );
+    }
+
+    #[test]
+    fn test_compute_facet_tags_mmap_truncation_guard() {
+        use super::compute_facet_tags;
+        use loganalysis_core::{ActiveLogSource, FileLogBuffer};
+        use std::io::Write;
+        use tempfile::NamedTempFile;
+
+        let mut tmp = NamedTempFile::new().expect("create multi-page temp log");
+        let mut total_bytes = 0usize;
+        for i in 0..500 {
+            let tag = if i < 300 {
+                "ActivityManager"
+            } else {
+                "SurfaceFlinger"
+            };
+            let line = format!(
+                "11-06 18:00:{:02}.{:03} 1000 1000 I {tag}: multi-page facet sample line {i:04}\n",
+                (i / 100) % 60,
+                i % 1000
+            );
+            total_bytes += line.len();
+            tmp.write_all(line.as_bytes()).expect("write logcat line");
+        }
+        tmp.flush().expect("flush temp log");
+        assert!(
+            total_bytes > 16 * 1024,
+            "fixture must exceed 16 KiB (>4 OS pages), got {total_bytes} bytes"
+        );
+
+        let src = ActiveLogSource::File(FileLogBuffer::open_mmap(tmp.path()).expect("open_mmap"));
+        assert!(!src.is_truncated_on_disk());
+        assert_eq!(
+            compute_facet_tags(&src),
+            vec![
+                ("ActivityManager".to_string(), 300),
+                ("SurfaceFlinger".to_string(), 200),
+            ]
+        );
+
+        tmp.as_file_mut().set_len(0).expect("truncate temp log");
+        tmp.as_file_mut().sync_all().expect("sync truncated log");
+        assert!(src.is_truncated_on_disk());
+        assert!(compute_facet_tags(&src).is_empty());
     }
 }

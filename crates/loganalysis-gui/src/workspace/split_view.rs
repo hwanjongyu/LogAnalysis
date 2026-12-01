@@ -7,6 +7,9 @@ use super::LogAnalysisWorkspace;
 
 /// Extracts timestamp for a given log row, probing backwards up to 10 lines if None (e.g. multi-line stack traces).
 pub fn probe_parent_timestamp(source: &ActiveLogSource, target_idx: usize) -> Option<i64> {
+    if source.is_truncated_on_disk() {
+        return None;
+    }
     if let Some(ts) = source.get_timestamp_micros(target_idx) {
         return Some(ts);
     }
@@ -27,6 +30,7 @@ impl LogAnalysisWorkspace {
         if self.split_view.is_split_view {
             if self.split_view.secondary_log_source.is_none() {
                 self.split_view.secondary_log_source = self.log_source.clone();
+                self.secondary_source_truncated = self.primary_source_truncated;
                 self.split_view.secondary_file_name = self.active_file_name.clone();
                 self.split_view.secondary_filter_result = self.filter_result.clone();
             }
@@ -118,6 +122,7 @@ impl LogAnalysisWorkspace {
         self.secondary_filter_cancel_gen
             .fetch_add(1, Ordering::SeqCst);
         self.split_view.secondary_log_source = None;
+        self.secondary_source_truncated = false;
         self.split_view.secondary_file_name = None;
         self.split_view.secondary_filter_result = None;
         self.secondary_selection.clear();
@@ -161,6 +166,7 @@ impl LogAnalysisWorkspace {
                     match open_result {
                         Ok(buf) => {
                             let arc_buf = Arc::new(ActiveLogSource::File(buf));
+                            workspace.secondary_source_truncated = false;
                             workspace.split_view.secondary_log_source = Some(arc_buf.clone());
                             workspace.split_view.secondary_file_name = Some(file_name);
                             workspace.status_text = format!(
@@ -322,4 +328,51 @@ fn sync_pane_to_timestamp(
     to_selection.select(target_vis_idx, target_source_idx);
     to_scroll_handle.scroll_to_item_strict(target_vis_idx, ScrollStrategy::Center);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::probe_parent_timestamp;
+    use loganalysis_core::{ActiveLogSource, FileLogBuffer};
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    #[test]
+    fn test_probe_parent_timestamp_mmap_truncation_guard() {
+        let mut tmp = NamedTempFile::new().expect("create multi-page temp log");
+        let mut total_bytes = 0usize;
+        for i in 0..500 {
+            let line = if i == 401 {
+                "\tat com.example.App.run(App.java:42) multi-page stack trace continuation\n"
+                    .to_string()
+            } else {
+                format!(
+                    "11-06 18:00:{:02}.{:03} 1000 1000 I SplitTag: multi-page probe line {i:04}\n",
+                    (i / 100) % 60,
+                    i % 1000
+                )
+            };
+            total_bytes += line.len();
+            tmp.write_all(line.as_bytes()).expect("write logcat line");
+        }
+        tmp.flush().expect("flush temp log");
+        assert!(
+            total_bytes > 16 * 1024,
+            "fixture must exceed 16 KiB (>4 OS pages), got {total_bytes} bytes"
+        );
+
+        let src = ActiveLogSource::File(FileLogBuffer::open_mmap(tmp.path()).expect("open_mmap"));
+        assert!(!src.is_truncated_on_disk());
+
+        let ts_400 = probe_parent_timestamp(&src, 400).expect("line 400 timestamp");
+        let ts_401 = probe_parent_timestamp(&src, 401).expect("line 401 backward probe");
+        assert_eq!(ts_400, ts_401);
+
+        tmp.as_file_mut().set_len(0).expect("truncate temp log");
+        tmp.as_file_mut().sync_all().expect("sync truncated log");
+        assert!(src.is_truncated_on_disk());
+
+        assert_eq!(probe_parent_timestamp(&src, 400), None);
+        assert_eq!(probe_parent_timestamp(&src, 401), None);
+    }
 }

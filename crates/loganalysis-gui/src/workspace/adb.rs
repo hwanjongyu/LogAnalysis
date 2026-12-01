@@ -389,6 +389,7 @@ impl LogAnalysisWorkspace {
 
                 self.reset_derived_log_state();
                 let stream_buf = StreamLogBuffer::default();
+                self.primary_source_truncated = false;
                 self.log_source = Some(Arc::new(ActiveLogSource::Stream(stream_buf)));
                 self.active_file_name = None;
                 self.status_text = format!("Streaming live ADB: {}", target_display).into();

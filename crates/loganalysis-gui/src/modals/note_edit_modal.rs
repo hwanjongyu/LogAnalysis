@@ -17,9 +17,9 @@ pub fn render_note_edit_modal(
     let source_idx = workspace.bookmarks.note_editing_source_idx?;
     let line_number = source_idx + 1;
 
-    let line_text = workspace
-        .log_source
-        .as_ref()
+    let line_text = (!workspace.primary_source_truncated)
+        .then_some(workspace.log_source.as_ref())
+        .flatten()
         .filter(|s| !s.is_truncated_on_disk())
         .and_then(|s| s.get_line(source_idx))
         .map(|s| s.to_string())

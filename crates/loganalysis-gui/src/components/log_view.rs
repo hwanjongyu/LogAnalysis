@@ -1,6 +1,6 @@
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use loganalysis_core::{parse_column_line_auto, LineSeverity, LogSource};
+use loganalysis_core::{parse_column_line_auto, ActiveLogSource, LineSeverity, LogSource};
 
 use crate::components::find_bar::render_find_bar;
 use crate::components::tooltip::render_tooltip;
@@ -1100,6 +1100,28 @@ pub fn truncate_inline_row_text(text: SharedString) -> SharedString {
     SharedString::from(out)
 }
 
+/// Placeholder text shown for viewport rows when the underlying mmap-backed source has been truncated on disk.
+pub(crate) const TRUNCATED_SOURCE_ROW_PLACEHOLDER: &str =
+    "⚠ Source file was truncated on disk — reopen/reload to read safely";
+
+/// Safely resolves a single viewport row's text without dereferencing an mmap-backed
+/// source that has been truncated on disk. Callers MUST compute `source_is_truncated`
+/// once per frame outside per-row iteration loops to avoid per-line `fstat` overhead.
+pub(crate) fn safe_render_row_line_text(
+    source: Option<&ActiveLogSource>,
+    source_idx: usize,
+    source_is_truncated: bool,
+) -> SharedString {
+    if source_is_truncated {
+        return SharedString::from(TRUNCATED_SOURCE_ROW_PLACEHOLDER);
+    }
+    source
+        .and_then(|src| src.get_line_arc(source_idx))
+        .map(SharedString::new)
+        .map(truncate_inline_row_text)
+        .unwrap_or_default()
+}
+
 /// Computed thumb geometry for a horizontal scrollbar track.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HorizontalScrollbarMetrics {
@@ -2045,6 +2067,14 @@ fn render_log_list(
             ws.and_then(|w| w.split_view.secondary_log_source.as_deref())
         };
 
+        let is_latched_truncated = if is_primary {
+            ws.is_some_and(|w| w.primary_source_truncated)
+        } else {
+            ws.is_some_and(|w| w.secondary_source_truncated)
+        };
+        let source_is_truncated =
+            is_latched_truncated || source.is_some_and(|s| s.is_truncated_on_disk());
+
         let selected = if is_primary {
             ws.and_then(|w| w.selection.selected_row)
         } else {
@@ -2066,11 +2096,8 @@ fn render_log_list(
                             &res.visible_indices,
                             Some(idx),
                         ) {
-                            let t: SharedString = src
-                                .get_line_arc(r_idx)
-                                .map(SharedString::new)
-                                .map(truncate_inline_row_text)
-                                .unwrap_or_default();
+                            let t: SharedString =
+                                safe_render_row_line_text(Some(src), r_idx, source_is_truncated);
                             (Some(r_idx), t)
                         } else {
                             (None, SharedString::default())
@@ -4941,5 +4968,63 @@ mod tests {
             compute_shift_horizontal_scroll(-20.0, 24.0, 300.0, -360.0, 800.0);
         assert_eq!(next_x.to_bits(), 0.0f32.to_bits());
         assert_eq!(restored_y, -360.0);
+    }
+
+    #[test]
+    fn test_safe_render_row_line_text_mmap_truncation_guard() {
+        use super::{safe_render_row_line_text, TRUNCATED_SOURCE_ROW_PLACEHOLDER};
+        use loganalysis_core::FileLogBuffer;
+        use std::io::Write;
+        use tempfile::NamedTempFile;
+
+        let mut tmp = NamedTempFile::new().expect("create multi-page temp log");
+        let mut expected_bytes = 0usize;
+        for i in 0..500 {
+            let line = format!(
+                "11-06 18:00:{:02}.{:03} 1000 1000 I RenderTag: multi-page payload line {i:04}\n",
+                (i / 100) % 60,
+                i % 1000
+            );
+            expected_bytes += line.len();
+            tmp.write_all(line.as_bytes()).expect("write logcat line");
+        }
+        tmp.flush().expect("flush temp log");
+        assert!(
+            expected_bytes > 16 * 1024,
+            "test fixture must span multiple OS pages (>16 KiB), got {expected_bytes} bytes"
+        );
+
+        let buf = FileLogBuffer::open_mmap(tmp.path()).expect("open_mmap");
+        let src = ActiveLogSource::File(buf);
+        assert!(!src.is_truncated_on_disk());
+        assert_eq!(src.line_count(), 500);
+
+        let row0 = safe_render_row_line_text(Some(&src), 0, false);
+        assert!(row0.as_ref().contains("multi-page payload line 0000"));
+        let row400 = safe_render_row_line_text(Some(&src), 400, false);
+        assert!(row400.as_ref().contains("multi-page payload line 0400"));
+
+        assert_eq!(
+            safe_render_row_line_text(None, 0, false),
+            SharedString::default()
+        );
+        assert_eq!(
+            safe_render_row_line_text(None, 0, true),
+            SharedString::from(TRUNCATED_SOURCE_ROW_PLACEHOLDER)
+        );
+
+        // Externally truncate the underlying file to 0 bytes; guarded calls must not dereference mmap.
+        tmp.as_file_mut().set_len(0).expect("truncate temp log");
+        tmp.as_file_mut().sync_all().expect("sync truncated log");
+        assert!(src.is_truncated_on_disk());
+
+        assert_eq!(
+            safe_render_row_line_text(Some(&src), 0, true),
+            SharedString::from(TRUNCATED_SOURCE_ROW_PLACEHOLDER)
+        );
+        assert_eq!(
+            safe_render_row_line_text(Some(&src), 400, true),
+            SharedString::from(TRUNCATED_SOURCE_ROW_PLACEHOLDER)
+        );
     }
 }

@@ -75,6 +75,7 @@ impl LogAnalysisWorkspace {
                     match open_result {
                         Ok(buf) => {
                             let arc_buf = Arc::new(ActiveLogSource::Merged(buf));
+                            workspace.primary_source_truncated = false;
                             workspace.log_source = Some(arc_buf.clone());
                             workspace.active_file_name = Some(summary_name);
                             workspace.refresh_facet_tags_async(cx);

@@ -30,6 +30,9 @@ fn build_active_selected_line(
     let visible_row = sel.selected_row?;
     let res = filter_result?;
     let src = log_source?;
+    if src.is_truncated_on_disk() {
+        return None;
+    }
     let source_idx =
         crate::selection::resolve_selected_source_idx(&res.visible_indices, Some(visible_row))?;
     let arc_line = src.get_line_arc(source_idx)?;
@@ -110,6 +113,20 @@ pub(crate) fn resolve_active_selected_line_from_panes(
 }
 
 impl LogAnalysisWorkspace {
+    /// Checks whether the currently active pane's source has been truncated on disk,
+    /// surfacing the recovery banner and returning `true` when the caller should abort.
+    fn abort_if_active_pane_truncated(&mut self, cx: &mut Context<Self>) -> bool {
+        let is_secondary =
+            self.split_view.is_split_view && self.split_view.active_pane_is_secondary;
+        let active_source = if is_secondary {
+            self.split_view.secondary_log_source.clone()
+        } else {
+            self.log_source.clone()
+        };
+        active_source
+            .is_some_and(|src| self.handle_truncated_source_if_detected(&src, is_secondary, cx))
+    }
+
     /// Resolves the active selected line across Primary and Secondary panes.
     pub fn resolve_active_selected_line(&self) -> Option<ActiveSelectedLine> {
         resolve_active_selected_line_from_panes(
@@ -117,10 +134,14 @@ impl LogAnalysisWorkspace {
             self.split_view.active_pane_is_secondary,
             &self.selection,
             self.filter_result.as_deref(),
-            self.log_source.as_deref(),
+            (!self.primary_source_truncated)
+                .then_some(self.log_source.as_deref())
+                .flatten(),
             &self.secondary_selection,
             self.split_view.secondary_filter_result.as_deref(),
-            self.split_view.secondary_log_source.as_deref(),
+            (!self.secondary_source_truncated)
+                .then_some(self.split_view.secondary_log_source.as_deref())
+                .flatten(),
         )
     }
 
@@ -161,6 +182,9 @@ impl LogAnalysisWorkspace {
 
     /// Copies selected log row to clipboard (Ctrl+C)
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if self.abort_if_active_pane_truncated(cx) {
+            return;
+        }
         let Some(active) = self.resolve_active_selected_line() else {
             self.status_text = "No log line selected to copy".into();
             cx.notify();
@@ -191,6 +215,9 @@ impl LogAnalysisWorkspace {
     /// Adds current selected line as an Include or Exclude filter
     pub fn add_quick_filter_from_selection(&mut self, exclude: bool, cx: &mut Context<Self>) {
         self.clear_filter_drag_state_fields();
+        if self.abort_if_active_pane_truncated(cx) {
+            return;
+        }
         let Some(active) = self.resolve_active_selected_line() else {
             self.status_text = "Select a log line first".into();
             cx.notify();
@@ -241,13 +268,17 @@ impl LogAnalysisWorkspace {
             compute_delta_time_for_pane(
                 &self.secondary_selection,
                 self.split_view.secondary_filter_result.as_deref(),
-                self.split_view.secondary_log_source.as_deref(),
+                (!self.secondary_source_truncated)
+                    .then_some(self.split_view.secondary_log_source.as_deref())
+                    .flatten(),
             )
         } else {
             compute_delta_time_for_pane(
                 &self.selection,
                 self.filter_result.as_deref(),
-                self.log_source.as_deref(),
+                (!self.primary_source_truncated)
+                    .then_some(self.log_source.as_deref())
+                    .flatten(),
             )
         }
     }
@@ -272,6 +303,9 @@ pub(crate) fn compute_delta_time_for_pane(
     let selected_row = sel.selected_row?;
     let filter_res = filter_res?;
     let source = source?;
+    if source.is_truncated_on_disk() {
+        return None;
+    }
 
     let curr_src_idx = *filter_res.visible_indices.get(selected_row)?;
     let is_merged = matches!(source, loganalysis_core::ActiveLogSource::Merged(_));
@@ -560,6 +594,269 @@ mod tests {
         let empty_sel = SelectionModel::new();
         assert!(
             compute_delta_time_for_pane(&empty_sel, Some(&pane_b_res), Some(&pane_b_src)).is_none()
+        );
+    }
+
+    fn write_multipage_mmap_log(
+        tag: &str,
+        line_count: usize,
+        offset_ms: usize,
+    ) -> tempfile::NamedTempFile {
+        use std::io::Write;
+        let mut tmp = tempfile::NamedTempFile::new().expect("create temp log");
+        let mut total_bytes = 0usize;
+        for i in 0..line_count {
+            let total_ms = i * 100 + offset_ms;
+            let mins = (total_ms / 60_000) % 60;
+            let secs = (total_ms / 1_000) % 60;
+            let ms = total_ms % 1_000;
+            let line = format!(
+                "11-06 18:{mins:02}:{secs:02}.{ms:03} 1000 1000 I {tag}: multi-page payload line {i:04}\n"
+            );
+            total_bytes += line.len();
+            tmp.write_all(line.as_bytes()).expect("write logcat line");
+        }
+        tmp.flush().expect("flush temp log");
+        assert!(
+            total_bytes > 16 * 1024,
+            "fixture for {tag} must exceed 16 KiB (>4 OS pages), got {total_bytes} bytes"
+        );
+        tmp
+    }
+
+    #[test]
+    fn test_resolve_active_selected_line_mmap_truncation_guards() {
+        use loganalysis_core::{FileLogBuffer, LogSource, MergedLogBuffer};
+        use std::sync::Arc;
+
+        let mut pri_file = write_multipage_mmap_log("TagPri", 500, 0);
+        let mut sec_file = write_multipage_mmap_log("TagSec", 500, 0);
+
+        let pri_src = ActiveLogSource::File(
+            FileLogBuffer::open_mmap(pri_file.path()).expect("open_mmap pri"),
+        );
+        let sec_src = ActiveLogSource::File(
+            FileLogBuffer::open_mmap(sec_file.path()).expect("open_mmap sec"),
+        );
+
+        let pri_res = FilterResult {
+            visible_indices: (0..pri_src.line_count()).collect(),
+            ..Default::default()
+        };
+        let sec_res = FilterResult {
+            visible_indices: (0..sec_src.line_count()).collect(),
+            ..Default::default()
+        };
+
+        let mut pri_sel = SelectionModel::new();
+        pri_sel.select(400, 400);
+        let mut sec_sel = SelectionModel::new();
+        sec_sel.select(400, 400);
+
+        // Pre-truncation baseline across later mmap pages
+        let baseline_pri = resolve_active_selected_line_from_panes(
+            true,
+            false,
+            &pri_sel,
+            Some(&pri_res),
+            Some(&pri_src),
+            &sec_sel,
+            Some(&sec_res),
+            Some(&sec_src),
+        )
+        .expect("healthy primary selection");
+        assert!(!baseline_pri.is_secondary_pane);
+        assert_eq!(baseline_pri.source_idx, 400);
+        assert_eq!(baseline_pri.tag.as_deref(), Some("TagPri"));
+
+        let baseline_sec = resolve_active_selected_line_from_panes(
+            true,
+            true,
+            &pri_sel,
+            Some(&pri_res),
+            Some(&pri_src),
+            &sec_sel,
+            Some(&sec_res),
+            Some(&sec_src),
+        )
+        .expect("healthy secondary selection");
+        assert!(baseline_sec.is_secondary_pane);
+        assert_eq!(baseline_sec.source_idx, 400);
+        assert_eq!(baseline_sec.tag.as_deref(), Some("TagSec"));
+
+        // Truncate primary mmap file externally
+        pri_file.as_file_mut().set_len(0).expect("truncate pri");
+        pri_file.as_file_mut().sync_all().expect("sync pri");
+        assert!(pri_src.is_truncated_on_disk());
+        assert!(!sec_src.is_truncated_on_disk());
+
+        // Single-pane truncated primary -> None (no SIGBUS)
+        assert!(resolve_active_selected_line_from_panes(
+            false,
+            false,
+            &pri_sel,
+            Some(&pri_res),
+            Some(&pri_src),
+            &sec_sel,
+            Some(&sec_res),
+            Some(&sec_src),
+        )
+        .is_none());
+
+        // Split-view with primary active & truncated, secondary healthy -> safe fallback to secondary
+        let fallback_to_sec = resolve_active_selected_line_from_panes(
+            true,
+            false,
+            &pri_sel,
+            Some(&pri_res),
+            Some(&pri_src),
+            &sec_sel,
+            Some(&sec_res),
+            Some(&sec_src),
+        )
+        .expect("split view falls back to healthy secondary");
+        assert!(fallback_to_sec.is_secondary_pane);
+        assert_eq!(fallback_to_sec.tag.as_deref(), Some("TagSec"));
+
+        // Truncate secondary mmap file externally as well -> both truncated -> None
+        sec_file.as_file_mut().set_len(0).expect("truncate sec");
+        sec_file.as_file_mut().sync_all().expect("sync sec");
+        assert!(sec_src.is_truncated_on_disk());
+
+        assert!(resolve_active_selected_line_from_panes(
+            true,
+            true,
+            &pri_sel,
+            Some(&pri_res),
+            Some(&pri_src),
+            &sec_sel,
+            Some(&sec_res),
+            Some(&sec_src),
+        )
+        .is_none());
+        assert!(resolve_active_selected_line_from_panes(
+            true,
+            false,
+            &pri_sel,
+            Some(&pri_res),
+            Some(&pri_src),
+            &sec_sel,
+            Some(&sec_res),
+            Some(&sec_src),
+        )
+        .is_none());
+
+        // Truncated MergedLogBuffer backed by multi-page mmap files
+        let merged_a = write_multipage_mmap_log("MergeA", 500, 0);
+        let mut merged_b = write_multipage_mmap_log("MergeB", 500, 50);
+        let buf_a =
+            Arc::new(FileLogBuffer::open_mmap(merged_a.path()).expect("open_mmap merged_a"));
+        let buf_b =
+            Arc::new(FileLogBuffer::open_mmap(merged_b.path()).expect("open_mmap merged_b"));
+        let merged_buf =
+            MergedLogBuffer::from_sources(vec![buf_a, buf_b], vec!["a.log".into(), "b.log".into()])
+                .expect("from_sources");
+        let merged_src = ActiveLogSource::Merged(merged_buf);
+        let merged_res = FilterResult {
+            visible_indices: (0..merged_src.line_count()).collect(),
+            ..Default::default()
+        };
+        let mut merged_sel = SelectionModel::new();
+        merged_sel.select(800, 800);
+
+        let merged_ok = resolve_active_selected_line_from_panes(
+            false,
+            false,
+            &merged_sel,
+            Some(&merged_res),
+            Some(&merged_src),
+            &SelectionModel::new(),
+            None,
+            None,
+        )
+        .expect("healthy merged selection");
+        assert_eq!(merged_ok.source_idx, 800);
+
+        merged_b
+            .as_file_mut()
+            .set_len(0)
+            .expect("truncate merged_b");
+        merged_b.as_file_mut().sync_all().expect("sync merged_b");
+        assert!(merged_src.is_truncated_on_disk());
+        assert!(resolve_active_selected_line_from_panes(
+            false,
+            false,
+            &merged_sel,
+            Some(&merged_res),
+            Some(&merged_src),
+            &SelectionModel::new(),
+            None,
+            None,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn test_compute_delta_time_for_pane_mmap_truncation_guards() {
+        use super::compute_delta_time_for_pane;
+        use loganalysis_core::{FileLogBuffer, LogSource, MergedLogBuffer};
+        use std::sync::Arc;
+
+        // 1. Single File mmap source
+        let mut file_tmp = write_multipage_mmap_log("DeltaFile", 500, 0);
+        let file_src = ActiveLogSource::File(
+            FileLogBuffer::open_mmap(file_tmp.path()).expect("open_mmap file"),
+        );
+        let file_res = FilterResult {
+            visible_indices: (0..file_src.line_count()).collect(),
+            ..Default::default()
+        };
+        let mut file_sel = SelectionModel::new();
+        file_sel.select(400, 400);
+
+        let (_, _, diff_file) =
+            compute_delta_time_for_pane(&file_sel, Some(&file_res), Some(&file_src))
+                .expect("healthy mmap file delta time");
+        assert_eq!(diff_file, 100_000);
+
+        file_tmp
+            .as_file_mut()
+            .set_len(0)
+            .expect("truncate file_tmp");
+        file_tmp.as_file_mut().sync_all().expect("sync file_tmp");
+        assert!(file_src.is_truncated_on_disk());
+        assert!(compute_delta_time_for_pane(&file_sel, Some(&file_res), Some(&file_src)).is_none());
+
+        // 2. Merged mmap source
+        let mut merged_a = write_multipage_mmap_log("DeltaMergeA", 500, 0);
+        let merged_b = write_multipage_mmap_log("DeltaMergeB", 500, 50);
+        let buf_a = Arc::new(FileLogBuffer::open_mmap(merged_a.path()).expect("open_mmap a"));
+        let buf_b = Arc::new(FileLogBuffer::open_mmap(merged_b.path()).expect("open_mmap b"));
+        let merged_buf =
+            MergedLogBuffer::from_sources(vec![buf_a, buf_b], vec!["a.log".into(), "b.log".into()])
+                .expect("from_sources");
+        let merged_src = ActiveLogSource::Merged(merged_buf);
+        let merged_res = FilterResult {
+            visible_indices: (0..merged_src.line_count()).collect(),
+            ..Default::default()
+        };
+        let mut merged_sel = SelectionModel::new();
+        merged_sel.select(800, 800);
+
+        let (_, _, diff_merged) =
+            compute_delta_time_for_pane(&merged_sel, Some(&merged_res), Some(&merged_src))
+                .expect("healthy merged mmap delta time");
+        assert_eq!(diff_merged, 50_000);
+
+        merged_a
+            .as_file_mut()
+            .set_len(0)
+            .expect("truncate merged_a");
+        merged_a.as_file_mut().sync_all().expect("sync merged_a");
+        assert!(merged_src.is_truncated_on_disk());
+        assert!(
+            compute_delta_time_for_pane(&merged_sel, Some(&merged_res), Some(&merged_src))
+                .is_none()
         );
     }
 }
