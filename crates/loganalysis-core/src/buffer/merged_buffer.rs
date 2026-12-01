@@ -846,9 +846,9 @@ mod tests {
 
     #[test]
     fn test_merged_buffer_is_truncated_on_disk() {
-        let mut file_a =
+        let file_a =
             write_named_temp(b"01-01 10:00:00.100 A1 padding\n01-01 10:00:02.000 A2 padding\n");
-        let mut file_b =
+        let file_b =
             write_named_temp(b"01-01 10:00:00.050 B1 padding\n01-01 10:00:01.500 B2 padding\n");
 
         let buf_a = Arc::new(FileLogBuffer::open_mmap(file_a.path()).expect("open_mmap a"));
@@ -859,15 +859,21 @@ mod tests {
 
         assert!(!merged.is_truncated_on_disk());
 
-        // Appending to an underlying file must not trigger a false positive.
-        use std::io::Write;
-        writeln!(file_a.as_file_mut(), "01-01 10:00:03.000 A3 appended").expect("append file_a");
-        file_a.as_file_mut().sync_all().expect("sync appended");
-        assert!(!merged.is_truncated_on_disk());
+        // On Unix, external file modification succeeds while mmap is active.
+        // (Windows blocks shrinking a file with an open mapped view via ERROR_USER_MAPPED_FILE.)
+        #[cfg(unix)]
+        {
+            // Appending to an underlying file must not trigger a false positive.
+            use std::io::Write;
+            let mut file_a_handle = file_a.as_file();
+            writeln!(file_a_handle, "01-01 10:00:03.000 A3 appended").expect("append file_a");
+            file_a_handle.sync_all().expect("sync appended");
+            assert!(!merged.is_truncated_on_disk());
 
-        // Truncating 1 of 2 mmap-backed files must be detected immediately.
-        file_b.as_file_mut().set_len(10).expect("truncate file_b");
-        file_b.as_file_mut().sync_all().expect("sync truncated");
-        assert!(merged.is_truncated_on_disk());
+            // Truncating 1 of 2 mmap-backed files must be detected immediately.
+            file_b.as_file().set_len(10).expect("truncate file_b");
+            file_b.as_file().sync_all().expect("sync truncated");
+            assert!(merged.is_truncated_on_disk());
+        }
     }
 }

@@ -500,9 +500,12 @@ mod tests {
             ]
         );
 
-        tmp.as_file_mut().set_len(0).expect("truncate temp log");
-        tmp.as_file_mut().sync_all().expect("sync truncated log");
-        assert!(src.is_truncated_on_disk());
-        assert!(compute_facet_tags(&src).is_empty());
+        #[cfg(unix)]
+        {
+            tmp.as_file().set_len(0).expect("truncate temp log");
+            tmp.as_file().sync_all().expect("sync truncated log");
+            assert!(src.is_truncated_on_disk());
+            assert!(compute_facet_tags(&src).is_empty());
+        }
     }
 }

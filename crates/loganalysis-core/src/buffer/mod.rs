@@ -248,9 +248,12 @@ mod tests {
         let mmap_src =
             ActiveLogSource::File(FileLogBuffer::open_mmap(mmap_file.path()).expect("open_mmap"));
         assert!(!mmap_src.is_truncated_on_disk());
-        mmap_file.as_file().set_len(5).unwrap();
-        mmap_file.as_file().sync_all().unwrap();
-        assert!(mmap_src.is_truncated_on_disk());
+        #[cfg(unix)]
+        {
+            mmap_file.as_file().set_len(5).unwrap();
+            mmap_file.as_file().sync_all().unwrap();
+            assert!(mmap_src.is_truncated_on_disk());
+        }
 
         // 4. Merged(Mmap) reflects underlying truncation of any member file
         let mut merged_a = NamedTempFile::new().expect("create merged_a");
@@ -269,8 +272,11 @@ mod tests {
         .expect("from_sources");
         let merged_src = ActiveLogSource::Merged(merged);
         assert!(!merged_src.is_truncated_on_disk());
-        merged_b.as_file().set_len(4).unwrap();
-        merged_b.as_file().sync_all().unwrap();
-        assert!(merged_src.is_truncated_on_disk());
+        #[cfg(unix)]
+        {
+            merged_b.as_file().set_len(4).unwrap();
+            merged_b.as_file().sync_all().unwrap();
+            assert!(merged_src.is_truncated_on_disk());
+        }
     }
 }

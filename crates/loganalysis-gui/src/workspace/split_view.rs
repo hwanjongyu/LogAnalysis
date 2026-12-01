@@ -368,11 +368,14 @@ mod tests {
         let ts_401 = probe_parent_timestamp(&src, 401).expect("line 401 backward probe");
         assert_eq!(ts_400, ts_401);
 
-        tmp.as_file_mut().set_len(0).expect("truncate temp log");
-        tmp.as_file_mut().sync_all().expect("sync truncated log");
-        assert!(src.is_truncated_on_disk());
+        #[cfg(unix)]
+        {
+            tmp.as_file().set_len(0).expect("truncate temp log");
+            tmp.as_file().sync_all().expect("sync truncated log");
+            assert!(src.is_truncated_on_disk());
 
-        assert_eq!(probe_parent_timestamp(&src, 400), None);
-        assert_eq!(probe_parent_timestamp(&src, 401), None);
+            assert_eq!(probe_parent_timestamp(&src, 400), None);
+            assert_eq!(probe_parent_timestamp(&src, 401), None);
+        }
     }
 }

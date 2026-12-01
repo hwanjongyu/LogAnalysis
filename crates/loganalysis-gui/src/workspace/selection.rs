@@ -629,8 +629,8 @@ mod tests {
         use loganalysis_core::{FileLogBuffer, LogSource, MergedLogBuffer};
         use std::sync::Arc;
 
-        let mut pri_file = write_multipage_mmap_log("TagPri", 500, 0);
-        let mut sec_file = write_multipage_mmap_log("TagSec", 500, 0);
+        let pri_file = write_multipage_mmap_log("TagPri", 500, 0);
+        let sec_file = write_multipage_mmap_log("TagSec", 500, 0);
 
         let pri_src = ActiveLogSource::File(
             FileLogBuffer::open_mmap(pri_file.path()).expect("open_mmap pri"),
@@ -684,71 +684,76 @@ mod tests {
         assert_eq!(baseline_sec.source_idx, 400);
         assert_eq!(baseline_sec.tag.as_deref(), Some("TagSec"));
 
-        // Truncate primary mmap file externally
-        pri_file.as_file_mut().set_len(0).expect("truncate pri");
-        pri_file.as_file_mut().sync_all().expect("sync pri");
-        assert!(pri_src.is_truncated_on_disk());
-        assert!(!sec_src.is_truncated_on_disk());
+        // On Unix, external file truncation succeeds while mmap is active.
+        // (Windows blocks shrinking a file with an open mapped view via ERROR_USER_MAPPED_FILE.)
+        #[cfg(unix)]
+        {
+            // Truncate primary mmap file externally
+            pri_file.as_file().set_len(0).expect("truncate pri");
+            pri_file.as_file().sync_all().expect("sync pri");
+            assert!(pri_src.is_truncated_on_disk());
+            assert!(!sec_src.is_truncated_on_disk());
 
-        // Single-pane truncated primary -> None (no SIGBUS)
-        assert!(resolve_active_selected_line_from_panes(
-            false,
-            false,
-            &pri_sel,
-            Some(&pri_res),
-            Some(&pri_src),
-            &sec_sel,
-            Some(&sec_res),
-            Some(&sec_src),
-        )
-        .is_none());
+            // Single-pane truncated primary -> None (no SIGBUS)
+            assert!(resolve_active_selected_line_from_panes(
+                false,
+                false,
+                &pri_sel,
+                Some(&pri_res),
+                Some(&pri_src),
+                &sec_sel,
+                Some(&sec_res),
+                Some(&sec_src),
+            )
+            .is_none());
 
-        // Split-view with primary active & truncated, secondary healthy -> safe fallback to secondary
-        let fallback_to_sec = resolve_active_selected_line_from_panes(
-            true,
-            false,
-            &pri_sel,
-            Some(&pri_res),
-            Some(&pri_src),
-            &sec_sel,
-            Some(&sec_res),
-            Some(&sec_src),
-        )
-        .expect("split view falls back to healthy secondary");
-        assert!(fallback_to_sec.is_secondary_pane);
-        assert_eq!(fallback_to_sec.tag.as_deref(), Some("TagSec"));
+            // Split-view with primary active & truncated, secondary healthy -> safe fallback to secondary
+            let fallback_to_sec = resolve_active_selected_line_from_panes(
+                true,
+                false,
+                &pri_sel,
+                Some(&pri_res),
+                Some(&pri_src),
+                &sec_sel,
+                Some(&sec_res),
+                Some(&sec_src),
+            )
+            .expect("split view falls back to healthy secondary");
+            assert!(fallback_to_sec.is_secondary_pane);
+            assert_eq!(fallback_to_sec.tag.as_deref(), Some("TagSec"));
 
-        // Truncate secondary mmap file externally as well -> both truncated -> None
-        sec_file.as_file_mut().set_len(0).expect("truncate sec");
-        sec_file.as_file_mut().sync_all().expect("sync sec");
-        assert!(sec_src.is_truncated_on_disk());
+            // Truncate secondary mmap file externally as well -> both truncated -> None
+            sec_file.as_file().set_len(0).expect("truncate sec");
+            sec_file.as_file().sync_all().expect("sync sec");
+            assert!(sec_src.is_truncated_on_disk());
 
-        assert!(resolve_active_selected_line_from_panes(
-            true,
-            true,
-            &pri_sel,
-            Some(&pri_res),
-            Some(&pri_src),
-            &sec_sel,
-            Some(&sec_res),
-            Some(&sec_src),
-        )
-        .is_none());
-        assert!(resolve_active_selected_line_from_panes(
-            true,
-            false,
-            &pri_sel,
-            Some(&pri_res),
-            Some(&pri_src),
-            &sec_sel,
-            Some(&sec_res),
-            Some(&sec_src),
-        )
-        .is_none());
+            assert!(resolve_active_selected_line_from_panes(
+                true,
+                true,
+                &pri_sel,
+                Some(&pri_res),
+                Some(&pri_src),
+                &sec_sel,
+                Some(&sec_res),
+                Some(&sec_src),
+            )
+            .is_none());
+            assert!(resolve_active_selected_line_from_panes(
+                true,
+                false,
+                &pri_sel,
+                Some(&pri_res),
+                Some(&pri_src),
+                &sec_sel,
+                Some(&sec_res),
+                Some(&sec_src),
+            )
+            .is_none());
+        }
 
         // Truncated MergedLogBuffer backed by multi-page mmap files
         let merged_a = write_multipage_mmap_log("MergeA", 500, 0);
-        let mut merged_b = write_multipage_mmap_log("MergeB", 500, 50);
+        let merged_b = write_multipage_mmap_log("MergeB", 500, 50);
         let buf_a =
             Arc::new(FileLogBuffer::open_mmap(merged_a.path()).expect("open_mmap merged_a"));
         let buf_b =
@@ -777,23 +782,23 @@ mod tests {
         .expect("healthy merged selection");
         assert_eq!(merged_ok.source_idx, 800);
 
-        merged_b
-            .as_file_mut()
-            .set_len(0)
-            .expect("truncate merged_b");
-        merged_b.as_file_mut().sync_all().expect("sync merged_b");
-        assert!(merged_src.is_truncated_on_disk());
-        assert!(resolve_active_selected_line_from_panes(
-            false,
-            false,
-            &merged_sel,
-            Some(&merged_res),
-            Some(&merged_src),
-            &SelectionModel::new(),
-            None,
-            None,
-        )
-        .is_none());
+        #[cfg(unix)]
+        {
+            merged_b.as_file().set_len(0).expect("truncate merged_b");
+            merged_b.as_file().sync_all().expect("sync merged_b");
+            assert!(merged_src.is_truncated_on_disk());
+            assert!(resolve_active_selected_line_from_panes(
+                false,
+                false,
+                &merged_sel,
+                Some(&merged_res),
+                Some(&merged_src),
+                &SelectionModel::new(),
+                None,
+                None,
+            )
+            .is_none());
+        }
     }
 
     #[test]
@@ -803,7 +808,7 @@ mod tests {
         use std::sync::Arc;
 
         // 1. Single File mmap source
-        let mut file_tmp = write_multipage_mmap_log("DeltaFile", 500, 0);
+        let file_tmp = write_multipage_mmap_log("DeltaFile", 500, 0);
         let file_src = ActiveLogSource::File(
             FileLogBuffer::open_mmap(file_tmp.path()).expect("open_mmap file"),
         );
@@ -819,16 +824,18 @@ mod tests {
                 .expect("healthy mmap file delta time");
         assert_eq!(diff_file, 100_000);
 
-        file_tmp
-            .as_file_mut()
-            .set_len(0)
-            .expect("truncate file_tmp");
-        file_tmp.as_file_mut().sync_all().expect("sync file_tmp");
-        assert!(file_src.is_truncated_on_disk());
-        assert!(compute_delta_time_for_pane(&file_sel, Some(&file_res), Some(&file_src)).is_none());
+        #[cfg(unix)]
+        {
+            file_tmp.as_file().set_len(0).expect("truncate file_tmp");
+            file_tmp.as_file().sync_all().expect("sync file_tmp");
+            assert!(file_src.is_truncated_on_disk());
+            assert!(
+                compute_delta_time_for_pane(&file_sel, Some(&file_res), Some(&file_src)).is_none()
+            );
+        }
 
         // 2. Merged mmap source
-        let mut merged_a = write_multipage_mmap_log("DeltaMergeA", 500, 0);
+        let merged_a = write_multipage_mmap_log("DeltaMergeA", 500, 0);
         let merged_b = write_multipage_mmap_log("DeltaMergeB", 500, 50);
         let buf_a = Arc::new(FileLogBuffer::open_mmap(merged_a.path()).expect("open_mmap a"));
         let buf_b = Arc::new(FileLogBuffer::open_mmap(merged_b.path()).expect("open_mmap b"));
@@ -848,15 +855,15 @@ mod tests {
                 .expect("healthy merged mmap delta time");
         assert_eq!(diff_merged, 50_000);
 
-        merged_a
-            .as_file_mut()
-            .set_len(0)
-            .expect("truncate merged_a");
-        merged_a.as_file_mut().sync_all().expect("sync merged_a");
-        assert!(merged_src.is_truncated_on_disk());
-        assert!(
-            compute_delta_time_for_pane(&merged_sel, Some(&merged_res), Some(&merged_src))
-                .is_none()
-        );
+        #[cfg(unix)]
+        {
+            merged_a.as_file().set_len(0).expect("truncate merged_a");
+            merged_a.as_file().sync_all().expect("sync merged_a");
+            assert!(merged_src.is_truncated_on_disk());
+            assert!(
+                compute_delta_time_for_pane(&merged_sel, Some(&merged_res), Some(&merged_src))
+                    .is_none()
+            );
+        }
     }
 }

@@ -5013,18 +5013,22 @@ mod tests {
             SharedString::from(TRUNCATED_SOURCE_ROW_PLACEHOLDER)
         );
 
-        // Externally truncate the underlying file to 0 bytes; guarded calls must not dereference mmap.
-        tmp.as_file_mut().set_len(0).expect("truncate temp log");
-        tmp.as_file_mut().sync_all().expect("sync truncated log");
-        assert!(src.is_truncated_on_disk());
+        // On Unix, external truncation succeeds while mmap is active.
+        // (Windows blocks shrinking a file with an open mapped view via ERROR_USER_MAPPED_FILE.)
+        #[cfg(unix)]
+        {
+            tmp.as_file().set_len(0).expect("truncate temp log");
+            tmp.as_file().sync_all().expect("sync truncated log");
+            assert!(src.is_truncated_on_disk());
 
-        assert_eq!(
-            safe_render_row_line_text(Some(&src), 0, true),
-            SharedString::from(TRUNCATED_SOURCE_ROW_PLACEHOLDER)
-        );
-        assert_eq!(
-            safe_render_row_line_text(Some(&src), 400, true),
-            SharedString::from(TRUNCATED_SOURCE_ROW_PLACEHOLDER)
-        );
+            assert_eq!(
+                safe_render_row_line_text(Some(&src), 0, true),
+                SharedString::from(TRUNCATED_SOURCE_ROW_PLACEHOLDER)
+            );
+            assert_eq!(
+                safe_render_row_line_text(Some(&src), 400, true),
+                SharedString::from(TRUNCATED_SOURCE_ROW_PLACEHOLDER)
+            );
+        }
     }
 }
