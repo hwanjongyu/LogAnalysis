@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [0.2.7] - 2026-12-01
 
 ### Added
 - **Right Filter Dock Layout (`758af02`)**: Added `FilterPanelPosition::Right` (`Bottom -> Left -> Right -> Bottom` cycle), signed right-dock resize delta handling, and CSD right padding.
