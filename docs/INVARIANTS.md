@@ -58,7 +58,7 @@
 - Executing `loganalysis --version`, `-V`, or `-v` in a terminal must immediately output `LogAnalysis 0.2.6` (or `CARGO_PKG_VERSION`) to stdout and terminate cleanly (exit code `0`) without initializing the GPU window or GUI runtime.
 - Unrecognized leading `-...` flags exit with status code `2` (`CliAction::UnknownFlag` in `cli.rs` / `lib.rs`).
 - Positional path arguments (including arguments after `--`) open directly via `open_file` when 1 path is provided, or merge chronologically via `open_merged_files` when 2+ paths are provided.
-- Consistent version badges (`v0.2.6`) are displayed in the status bar (`components/status_bar.rs`) and onboarding view (`components/log_view.rs`).
+- Consistent version badges (`v0.2.6`) are displayed in the status bar (`components/status_bar.rs`) and onboarding view (`components/log_view/` — `onboarding.rs`).
 
 ---
 
@@ -102,7 +102,7 @@
 ## 9. File System Atomicity & Visual Contrast
 
 ### `[INV-10]` Atomic Filter Profile & Recent Files Saving
-- When saving filter profile JSON files or recent-file histories, data must not be written directly over the existing file. It must be written via `write_file_atomically` to a unique temporary file (`*.tmp`) first and replaced atomically via `atomic_replace_file` (`MoveFileExW` with `MOVEFILE_REPLACE_EXISTING` on Windows; `std::fs::rename` on Unix in `workspace/filters.rs`, shared by `workspace/recent_files.rs`).
+- When saving filter profile JSON files or recent-file histories, data must not be written directly over the existing file. It must be written via `write_file_atomically` to a unique temporary file (`*.tmp`) first and replaced atomically via `atomic_replace_file` (`MoveFileExW` with `MOVEFILE_REPLACE_EXISTING` on Windows; `std::fs::rename` on Unix in `workspace/persistence.rs`, shared across `filters.rs`, `recent_files.rs`, `pattern_history.rs`, `bookmarks.rs`, and `updater/`).
 - This eliminates the risk of file corruption or zero-byte truncation if the process crashes mid-write.
 
 ### `[INV-11]` Contrast & Theme Inheritance
@@ -129,7 +129,7 @@
 Before committing changes, the following quality gates must be satisfied:
 1. **Workspace Compilation**: `cargo check --workspace --all-targets` (0 warnings).
 2. **Strict Lints**: `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings).
-3. **Automated Test Suite**: `cargo test --workspace` (499/499 tests pass, 0 failed, 0 ignored).
+3. **Automated Test Suite**: `cargo test --workspace` (554/554 tests pass, 0 failed, 0 ignored).
 4. **Rustdoc Validation**: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` (0 warnings).
 5. **Supply Chain & Dependency Checks**: `cargo audit` and `cargo deny check`.
 6. **Dialog Specifications**: Verify `*.log`, `*.txt`, `*.json`, `*.html`, `*.*` filters are tested in `dialogs::tests`.

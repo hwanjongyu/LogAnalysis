@@ -863,9 +863,9 @@ mod tests {
         resolve_check_outcome_from_304, sanitize_header_value, sanitize_release_notes,
         save_update_settings_serialized_with, save_update_settings_to_path, should_run_auto_check,
         validate_github_api_redirect_url, validate_release_url, PathSaveRegistry, ReleaseInfo,
-        SemVerCore, UpdateCheckState, UpdateError, UpdateSettings, MAX_GITHUB_RESPONSE_BYTES,
-        MAX_RELEASE_NOTES_CHARS, MAX_RELEASE_URL_BYTES, MAX_UPDATE_SETTINGS_BYTES,
-        UPDATE_CHECK_INTERVAL_SECS, UPDATE_SETTINGS_VERSION,
+        SemVerCore, UpdateCheckState, UpdateError, UpdateSettings, ALLOWED_RELEASE_URL_PREFIX,
+        MAX_GITHUB_RESPONSE_BYTES, MAX_RELEASE_NOTES_CHARS, MAX_RELEASE_URL_BYTES,
+        MAX_UPDATE_SETTINGS_BYTES, UPDATE_CHECK_INTERVAL_SECS, UPDATE_SETTINGS_VERSION,
     };
     use tempfile::TempDir;
 
@@ -1623,6 +1623,206 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *./LogAnalysis-
                 ),
                 "expected InvalidUrl for {bad_url:?}"
             );
+        }
+    }
+
+    struct SplitMix64 {
+        state: u64,
+    }
+
+    impl SplitMix64 {
+        fn new(seed: u64) -> Self {
+            Self { state: seed }
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn next_usize(&mut self, bound: usize) -> usize {
+            if bound == 0 {
+                0
+            } else {
+                (self.next_u64() % (bound as u64)) as usize
+            }
+        }
+
+        fn gen_url_like_string(&mut self) -> String {
+            const PREFIXES: &[&str] = &[
+                "",
+                "https://github.com/hwanjongyu/LogAnalysis/releases",
+                "https://github.com/hwanjongyu/LogAnalysis/releases/tag/",
+                "https://github.com/hwanjongyu/LogAnalysis/releases/download/",
+                "https://api.github.com/",
+                "https://api.github.com:443/",
+                "https://user@api.github.com/",
+                "http://github.com/",
+                "file:///",
+                "//evil.com/",
+                "/repos/hwanjongyu/LogAnalysis/",
+            ];
+            const TOKENS: &[&str] = &[
+                "v0.2.6",
+                "v1.2.3",
+                "latest",
+                ".",
+                "..",
+                "%2e",
+                "%2E%2e",
+                "?q=1",
+                "#frag",
+                "\\",
+                "/",
+                "LogAnalysis.zip",
+                " ",
+                "\n",
+                "\0",
+                "é",
+                "a",
+                "01",
+            ];
+            let mut s = PREFIXES[self.next_usize(PREFIXES.len())].to_string();
+            let count = self.next_usize(6);
+            for _ in 0..count {
+                s.push_str(TOKENS[self.next_usize(TOKENS.len())]);
+            }
+            s
+        }
+
+        fn gen_tag_like_string(&mut self) -> String {
+            const PARTS: &[&str] = &[
+                "",
+                "v",
+                "V",
+                "vv",
+                "0",
+                "01",
+                "1",
+                "2",
+                "10",
+                "99999999999999999999999",
+                ".",
+                "-rc.1",
+                "+build.42",
+                "+é",
+                " ",
+                "\t",
+                "\n",
+                "\0",
+                "a",
+            ];
+            let count = self.next_usize(7);
+            let mut s = String::new();
+            for _ in 0..count {
+                s.push_str(PARTS[self.next_usize(PARTS.len())]);
+            }
+            s
+        }
+    }
+
+    #[test]
+    fn prop_validate_release_url_invariants() {
+        const SEED: u64 = 0xD1E2_F3A4_B5C6_1001;
+        const ITERATIONS: usize = 1_000;
+        let mut rng = SplitMix64::new(SEED);
+
+        for iter in 0..ITERATIONS {
+            let input = rng.gen_url_like_string();
+            if let Ok(url) = validate_release_url(&input) {
+                assert!(
+                    url.len() <= MAX_RELEASE_URL_BYTES,
+                    "seed={SEED:#x} iter={iter}: url too long for {input:?}"
+                );
+                assert!(
+                    url.starts_with(ALLOWED_RELEASE_URL_PREFIX),
+                    "seed={SEED:#x} iter={iter}: bad prefix {url:?} for {input:?}"
+                );
+                assert!(
+                    !url.chars().any(|c| c.is_whitespace() || c.is_control()),
+                    "seed={SEED:#x} iter={iter}: whitespace/control in {url:?}"
+                );
+                assert!(
+                    !url.contains(['%', '?', '#', '\\']),
+                    "seed={SEED:#x} iter={iter}: disallowed char in {url:?}"
+                );
+                assert!(
+                    !url.split('/').any(|seg| seg == "." || seg == ".."),
+                    "seed={SEED:#x} iter={iter}: traversal segment in {url:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn prop_validate_github_api_redirect_url_invariants() {
+        const SEED: u64 = 0xD1E2_F3A4_B5C6_1002;
+        const ITERATIONS: usize = 1_000;
+        let mut rng = SplitMix64::new(SEED);
+
+        for iter in 0..ITERATIONS {
+            let input = rng.gen_url_like_string();
+            if let Ok(resolved) = validate_github_api_redirect_url(&input) {
+                assert!(
+                    resolved.is_ascii() && resolved.len() <= MAX_RELEASE_URL_BYTES,
+                    "seed={SEED:#x} iter={iter}: invalid ASCII/length {resolved:?}"
+                );
+                assert!(
+                    resolved.starts_with("https://api.github.com/"),
+                    "seed={SEED:#x} iter={iter}: unpinned origin {resolved:?}"
+                );
+                assert!(
+                    !resolved
+                        .bytes()
+                        .any(|b| b.is_ascii_whitespace() || b.is_ascii_control()),
+                    "seed={SEED:#x} iter={iter}: whitespace/control in {resolved:?}"
+                );
+                assert!(
+                    !resolved.contains(['#', '\\']),
+                    "seed={SEED:#x} iter={iter}: fragment/backslash in {resolved:?}"
+                );
+                let (path, _) = resolved.split_once('?').unwrap_or((&resolved, ""));
+                assert!(
+                    !path.split('/').any(|seg| {
+                        let decoded = seg.replace("%2e", ".").replace("%2E", ".");
+                        decoded == "." || decoded == ".."
+                    }),
+                    "seed={SEED:#x} iter={iter}: traversal segment in {resolved:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn prop_parse_semver_core_invariants() {
+        const SEED: u64 = 0xD1E2_F3A4_B5C6_1003;
+        const ITERATIONS: usize = 1_000;
+        let mut rng = SplitMix64::new(SEED);
+
+        for iter in 0..ITERATIONS {
+            let input = rng.gen_tag_like_string();
+            if let Some(SemVerCore(maj, min, pat)) = parse_semver_core(&input) {
+                assert_eq!(
+                    parse_semver_core(&format!("v{maj}.{min}.{pat}")),
+                    Some(SemVerCore(maj, min, pat)),
+                    "seed={SEED:#x} iter={iter}: roundtrip failed for {input:?}"
+                );
+                assert!(
+                    !input.chars().any(|c| c.is_whitespace() || c.is_control()),
+                    "seed={SEED:#x} iter={iter}: whitespace/control in {input:?}"
+                );
+                let stripped = input
+                    .strip_prefix('v')
+                    .or_else(|| input.strip_prefix('V'))
+                    .unwrap_or(&input);
+                assert!(
+                    !stripped.contains('-'),
+                    "seed={SEED:#x} iter={iter}: unexpected '-' in {input:?}"
+                );
+            }
         }
     }
 }

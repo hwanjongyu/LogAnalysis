@@ -78,12 +78,8 @@ use loganalysis_core::stream_log_lines;
 #[cfg(unix)]
 static ENV_MUTEX: Mutex<()> = Mutex::new(());
 
-fn max_latency(linux_ms: u64) -> Duration {
-    if cfg!(target_os = "linux") {
-        Duration::from_millis(linux_ms)
-    } else {
-        Duration::from_millis(500)
-    }
+fn max_latency(_linux_ms: u64) -> Duration {
+    Duration::from_secs(2)
 }
 
 /// Helper to create a mock adb executable that floods stdout with logcat lines

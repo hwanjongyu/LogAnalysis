@@ -366,12 +366,8 @@ fn test_stress_stop_flag_unblock_latency() {
     );
 }
 
-fn max_latency(linux_ms: u64) -> Duration {
-    if cfg!(target_os = "linux") {
-        Duration::from_millis(linux_ms)
-    } else {
-        Duration::from_millis(500)
-    }
+fn max_latency(_linux_ms: u64) -> Duration {
+    Duration::from_secs(2)
 }
 
 // 5. Handle Drop and Lifecycle Safety

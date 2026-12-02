@@ -3,7 +3,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.80+-orange.svg)](https://www.rust-lang.org/)
 [![UI: GPUI](https://img.shields.io/badge/UI-GPUI%20(Zed)-blueviolet.svg)](https://gpui.rs/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests: Passing](https://img.shields.io/badge/Tests-499%2F499%20Passing-brightgreen.svg)](#running-tests)
+[![Tests: Passing](https://img.shields.io/badge/Tests-554%2F554%20Passing-brightgreen.svg)](#running-tests)
 
 **LogAnalysis** is a surgical, ultra-fast desktop log analysis and real-time Android `adb logcat` exploration tool. Inspired by the classic [TextAnalysisTool](https://textanalysistool.github.io/) and evolved from [loganalysis_gui](https://github.com/hwanjongyu/loganalysis_gui), it is re-engineered from the ground up in **pure Rust** using Zed Industries' GPU-accelerated **GPUI** framework.
 
@@ -57,6 +57,8 @@ loganalysis/
 ├── Cargo.toml
 ├── LICENSE
 ├── deny.toml
+├── .cargo/
+│   └── audit.toml                        # Advisory ignore configuration for cargo-audit
 ├── .github/
 │   └── workflows/                        # CI & multi-platform release pipelines
 ├── scripts/
@@ -64,17 +66,18 @@ loganalysis/
 │   └── build-deb.sh                      # Debian (.deb) package builder
 └── crates/
     ├── loganalysis-core/                 # Pure headless Rust library
-    │   └── src/
-    │       ├── lib.rs                    # Public crate exports
-    │       ├── constants.rs              # Buffer limits & filter color maps
-    │       ├── error.rs                  # Structured core error types
-    │       ├── adb/                      # mod.rs, device.rs, logcat.rs
-    │       ├── buffer/                   # mod.rs, file_buffer.rs, stream_buffer.rs,
-    │       │                             # merged_buffer.rs, column.rs, timestamp.rs, correlation.rs
-    │       ├── export/                   # mod.rs, bookmark.rs, html_report.rs
-    │       ├── filter/                   # mod.rs, model.rs, matcher.rs, engine.rs,
-    │       │                             # contrast.rs, heatmap.rs, timeline.rs
-    │       └── search/                   # mod.rs, searcher.rs, fuzzy.rs
+    │   ├── src/
+    │   │   ├── lib.rs                    # Public crate exports
+    │   │   ├── constants.rs              # Buffer limits & filter color maps
+    │   │   ├── error.rs                  # Structured core error types
+    │   │   ├── adb/                      # mod.rs, device.rs, logcat.rs
+    │   │   ├── buffer/                   # mod.rs, file_buffer.rs, stream_buffer.rs,
+    │   │   │                             # merged_buffer.rs, column.rs, timestamp.rs, correlation.rs
+    │   │   ├── export/                   # mod.rs, bookmark.rs, html_report.rs
+    │   │   ├── filter/                   # mod.rs, model.rs, matcher.rs, engine.rs,
+    │   │   │                             # contrast.rs, heatmap.rs, timeline.rs
+    │   │   └── search/                   # mod.rs, searcher.rs, fuzzy.rs
+    │   └── tests/                        # Core integration suites, adversarial stress tests, & property_fuzz_tests.rs
     │
     └── loganalysis-gui/                  # GPUI desktop frontend
         └── src/
@@ -87,10 +90,10 @@ loganalysis/
             ├── selection.rs              # Visible/source row selection model
             ├── theme.rs                  # Light & Dark elevation themes + tag/severity colors
             ├── types.rs                  # Shared state snapshot & panel position types
-            ├── components/               # Header, log viewport, filter dock, find bar, status bar, TextInput
+            ├── components/               # log_view/, filter_dock/, titlebar, toolbar, find_bar, status_bar, text_input, etc.
             ├── controllers/              # Headless ADB, bookmark, search, and split-view controllers
-            ├── modals/                   # Filter rule modal, command palette, bookmark drawer, note modal
-            └── workspace/                # LogAnalysisWorkspace handlers, async tasks, atomic persistence
+            ├── modals/                   # filter_edit_modal.rs, command_palette.rs, bookmark_drawer.rs, note_edit_modal.rs, tab_rename_modal.rs, update_modal.rs
+            └── workspace/                # LogAnalysisWorkspace handlers, persistence.rs, updater/ (mod.rs, model.rs, client.rs), filters.rs, etc.
 ```
 
 ---
@@ -138,7 +141,7 @@ loganalysis [OPTIONS] [--] [FILE...]
 
 ### Running Tests
 
-Run the full deterministic workspace unit and integration test suites across `loganalysis-core` and `loganalysis-gui`:
+Run the full deterministic workspace unit, integration, seeded `SplitMix64` property (`property_fuzz_tests.rs`, `updater::model::tests`), and local mock-HTTP updater (`updater::client::tests`) test suites across `loganalysis-core` (`290` tests) and `loganalysis-gui` (`264` tests; `554/554` total passing):
 
 ```bash
 cargo test --workspace

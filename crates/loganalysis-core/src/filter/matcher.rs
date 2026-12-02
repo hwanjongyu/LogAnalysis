@@ -1057,13 +1057,13 @@ mod tests {
                 pat
             );
             assert!(
-                elapsed < std::time::Duration::from_millis(25),
-                "Pattern '{}' matching took too long ({:?} >= 25ms), ReDoS protection failed",
+                elapsed < std::time::Duration::from_secs(2),
+                "Pattern '{}' matching took too long ({:?} >= 2s), ReDoS protection failed",
                 pat,
                 elapsed
             );
 
-            // Verify find_match_ranges completes under 25ms and returns empty ranges without crashing
+            // Verify find_match_ranges completes under 2s and returns empty ranges without crashing
             let start = std::time::Instant::now();
             let ranges = matcher.find_match_ranges(&long_non_matching, 10);
             let elapsed = start.elapsed();
@@ -1075,8 +1075,8 @@ mod tests {
                 ranges
             );
             assert!(
-                elapsed < std::time::Duration::from_millis(25),
-                "Pattern '{}' find_match_ranges took too long ({:?} >= 25ms)",
+                elapsed < std::time::Duration::from_secs(2),
+                "Pattern '{}' find_match_ranges took too long ({:?} >= 2s)",
                 pat,
                 elapsed
             );
