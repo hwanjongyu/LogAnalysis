@@ -158,6 +158,11 @@
 - `release.yml` `preflight` enforces SemVer tag/Cargo parity, tag-pinned checkout (`ref:`), formatting, Clippy, tests, `cargo audit` (`.cargo/audit.toml` synced 1:1 with `deny.toml`), and `cargo deny check` (`unknown-git = "deny"`).
 - `scripts/build-deb.sh` fails closed on missing Cargo metadata versions, and `scripts/build-appimage.sh` avoids empty-environment `LD_LIBRARY_PATH` CWD library hijacking.
 
+### `[INV-20]` Interval-Backed Multi-Line Selection & Bounded Async Clipboard Copy
+- `SelectionModel` (`selection.rs`) maintains sorted, disjoint, non-adjacent inclusive intervals (`selected_ranges`), O(1) `select_all`, O(log K) `is_row_selected` lookup, and Invariant 5 (`selected_ranges.is_empty()` implies `selected_row.is_none()`), enforced defensively across `shift_on_trim` and `clamp_to_visible_len`.
+- Nearest-anchor re-sync (`preserve_selection_anchor_only` in `workspace/mod.rs`) keeps `anchor_source_idx` sticky so clearing a filter snaps back to the original line, while `refresh_status_line` (`resolve_status_source_idx`), bookmark jumps, and single-line inspectors resolve the visible row's current `source_idx`.
+- Multi-line clipboard copy (`workspace/selection.rs`) snapshots at most `MAX_CLIPBOARD_COPY_LINES + 1` (`100,000` + 1) source indices via `snapshot_selected_source_indices` so `background_executor` never retains an `Arc<FilterResult>` clone, enforces `MAX_CLIPBOARD_COPY_LINES` (`100,000`) and `MAX_CLIPBOARD_COPY_BYTES` (`16 MiB`, UTF-8 char-boundary safe) caps, and invalidates in-flight copies / status timers via `copy_generation` across selection changes, source transitions, and clear actions.
+
 ---
 
 ## 11. Verification Checklist
@@ -166,7 +171,7 @@ Before committing changes, the following quality gates must be satisfied:
 1. **Formatting**: `cargo fmt --all -- --check` (0 diffs).
 2. **Workspace Compilation**: `cargo check --workspace --all-targets` (0 warnings).
 3. **Strict Lints**: `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings).
-4. **Automated Test Suite**: `cargo test --workspace` (554/554 tests pass, 0 failed, 0 ignored).
+4. **Automated Test Suite**: `cargo test --workspace` (573/573 tests pass, 0 failed, 0 ignored).
 5. **Rustdoc Validation**: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` (0 warnings).
 6. **Supply Chain & Dependency Checks**: `cargo audit` and `cargo deny check`.
 7. **Dialog Specifications**: Verify `*.log`, `*.txt`, `*.json`, `*.html`, `*.*` filters are tested in `dialogs::tests`.

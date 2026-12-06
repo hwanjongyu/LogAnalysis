@@ -220,6 +220,7 @@ impl SelectionModel {
                 self.anchor_source_idx = None;
             }
         } else {
+            self.selected_row = None;
             self.range_anchor_row = None;
             if anchor_evicted {
                 self.clear();
@@ -584,5 +585,20 @@ mod tests {
         assert_eq!(sel.selected_row, None);
         assert_eq!(sel.anchor_source_idx, None);
         assert_eq!(sel.range_anchor_row, None);
+    }
+
+    #[test]
+    fn test_shift_on_trim_enforces_invariant_5_when_ranges_drain_with_out_of_sync_lead() {
+        let mut sel = SelectionModel {
+            selected_row: Some(10),
+            anchor_source_idx: None,
+            range_anchor_row: Some(10),
+            selected_ranges: vec![(1, 2)],
+        };
+        sel.shift_on_trim(5, 100);
+        assert!(sel.selected_ranges.is_empty());
+        assert_eq!(sel.selected_row, None);
+        assert_eq!(sel.range_anchor_row, None);
+        assert!(sel.is_empty());
     }
 }

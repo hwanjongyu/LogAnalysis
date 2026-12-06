@@ -35,18 +35,35 @@ pub enum CopyCollectionOutcome {
     Collected(CollectedClipboardText),
 }
 
-/// Gathers selected log lines in ascending visible order, stripping `\r`/`\n` and enforcing safety caps.
-pub(crate) fn collect_selected_lines_text(
+/// Snapshots up to `MAX_CLIPBOARD_COPY_LINES + 1` selected backing source indices in ascending
+/// visible order so background clipboard collection never retains an `Arc<FilterResult>` clone.
+pub(crate) fn snapshot_selected_source_indices(
     sel: &SelectionModel,
-    filter_result: Option<&FilterResult>,
+    visible_indices: &[usize],
+) -> Vec<usize> {
+    let cap = sel.selected_count().min(MAX_CLIPBOARD_COPY_LINES + 1);
+    let mut out = Vec::with_capacity(cap);
+    for row_idx in sel.iter_selected_rows() {
+        let Some(&source_idx) = visible_indices.get(row_idx) else {
+            continue;
+        };
+        out.push(source_idx);
+        if out.len() > MAX_CLIPBOARD_COPY_LINES {
+            break;
+        }
+    }
+    out
+}
+
+/// Concatenates lines for pre-snapshotted `source_indices`, stripping `\r`/`\n` and enforcing safety caps.
+pub(crate) fn collect_selected_lines_from_indices(
+    source_indices: &[usize],
+    total_selected_count: usize,
     log_source: Option<&ActiveLogSource>,
 ) -> CopyCollectionOutcome {
-    if sel.is_empty() {
+    if source_indices.is_empty() || total_selected_count == 0 {
         return CopyCollectionOutcome::EmptySelection;
     }
-    let Some(res) = filter_result else {
-        return CopyCollectionOutcome::EmptySelection;
-    };
     let Some(src) = log_source else {
         return CopyCollectionOutcome::EmptySelection;
     };
@@ -54,15 +71,11 @@ pub(crate) fn collect_selected_lines_text(
         return CopyCollectionOutcome::EmptySelection;
     }
 
-    let total_selected_count = sel.selected_count();
     let mut buf = String::new();
     let mut copied_line_count = 0usize;
     let mut cap_reason: Option<CopyCapReason> = None;
 
-    for row_idx in sel.iter_selected_rows() {
-        let Some(&source_idx) = res.visible_indices.get(row_idx) else {
-            continue;
-        };
+    for &source_idx in source_indices {
         if copied_line_count >= MAX_CLIPBOARD_COPY_LINES {
             cap_reason = Some(CopyCapReason::Lines {
                 limit: MAX_CLIPBOARD_COPY_LINES,
@@ -108,6 +121,28 @@ pub(crate) fn collect_selected_lines_text(
         total_selected_count,
         cap_reason,
     })
+}
+
+/// Gathers selected log lines in ascending visible order, stripping `\r`/`\n` and enforcing safety caps.
+pub(crate) fn collect_selected_lines_text(
+    sel: &SelectionModel,
+    filter_result: Option<&FilterResult>,
+    log_source: Option<&ActiveLogSource>,
+) -> CopyCollectionOutcome {
+    if sel.is_empty() {
+        return CopyCollectionOutcome::EmptySelection;
+    }
+    let Some(res) = filter_result else {
+        return CopyCollectionOutcome::EmptySelection;
+    };
+    let Some(src) = log_source else {
+        return CopyCollectionOutcome::EmptySelection;
+    };
+    if src.is_truncated_on_disk() {
+        return CopyCollectionOutcome::EmptySelection;
+    }
+    let source_indices = snapshot_selected_source_indices(sel, &res.visible_indices);
+    collect_selected_lines_from_indices(&source_indices, sel.selected_count(), Some(src))
 }
 
 /// Formats status bar feedback after writing collected log text to the clipboard.
@@ -371,6 +406,7 @@ impl LogAnalysisWorkspace {
         } else {
             self.split_view.active_pane_is_secondary = true;
         }
+        self.copy_generation = self.copy_generation.wrapping_add(1);
         self.input_focus = InputFocusTarget::None;
 
         let secondary = modifiers.secondary();
@@ -446,6 +482,7 @@ impl LogAnalysisWorkspace {
                 .select_range(anchor_row, target_row, target_source_idx);
             self.split_view.active_pane_is_secondary = true;
         }
+        self.copy_generation = self.copy_generation.wrapping_add(1);
         self.input_focus = InputFocusTarget::None;
 
         if self.split_view.is_split_view && self.split_view.is_scroll_synced {
@@ -479,6 +516,7 @@ impl LogAnalysisWorkspace {
             has_rows
         };
 
+        self.copy_generation = self.copy_generation.wrapping_add(1);
         if !is_sec && has_rows {
             self.pause_adb_auto_scroll_for_inspection();
         }
@@ -495,6 +533,7 @@ impl LogAnalysisWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.pause_adb_auto_scroll_for_inspection();
+        self.copy_generation = self.copy_generation.wrapping_add(1);
         self.selection.select(visible_idx, source_idx);
         self.split_view.active_pane_is_secondary = false;
         self.input_focus = InputFocusTarget::None;
@@ -512,6 +551,7 @@ impl LogAnalysisWorkspace {
         source_idx: usize,
         cx: &mut Context<Self>,
     ) {
+        self.copy_generation = self.copy_generation.wrapping_add(1);
         self.secondary_selection.select(visible_idx, source_idx);
         self.split_view.active_pane_is_secondary = true;
         self.input_focus = InputFocusTarget::None;
@@ -632,14 +672,11 @@ impl LogAnalysisWorkspace {
             return;
         }
 
-        let sel_snapshot = sel.clone();
-        let (res_snapshot, src_snapshot) = if copied_is_secondary {
-            (
-                self.split_view.secondary_filter_result.clone(),
-                self.split_view.secondary_log_source.clone(),
-            )
+        let source_indices = snapshot_selected_source_indices(sel, &res.visible_indices);
+        let src_snapshot = if copied_is_secondary {
+            self.split_view.secondary_log_source.clone()
         } else {
-            (self.filter_result.clone(), self.log_source.clone())
+            self.log_source.clone()
         };
 
         let copy_gen = {
@@ -655,13 +692,12 @@ impl LogAnalysisWorkspace {
             let bg_executor = cx.background_executor().clone();
             let mut async_cx = cx.clone();
             async move {
-                let res_for_bg = res_snapshot.clone();
                 let src_for_bg = src_snapshot.clone();
                 let outcome = bg_executor
                     .spawn(async move {
-                        collect_selected_lines_text(
-                            &sel_snapshot,
-                            res_for_bg.as_deref(),
+                        collect_selected_lines_from_indices(
+                            &source_indices,
+                            selected_total,
                             src_for_bg.as_deref(),
                         )
                     })
@@ -1429,6 +1465,15 @@ mod tests {
         let mut sel = SelectionModel::new();
         sel.select_range(10, 20, 20);
 
+        match collect_selected_lines_text(&sel, Some(&res), Some(&src)) {
+            CopyCollectionOutcome::Collected(collected) => {
+                assert_eq!(collected.copied_line_count, 11);
+                assert_eq!(collected.total_selected_count, 11);
+                assert_eq!(collected.cap_reason, None);
+            }
+            other => panic!("Expected healthy Collected before truncation, got {other:?}"),
+        }
+
         #[cfg(unix)]
         {
             tmp.as_file().set_len(0).expect("truncate tmp");
@@ -1668,5 +1713,115 @@ mod tests {
         )
         .expect("fallback to primary");
         assert!(!is_sec);
+    }
+
+    #[test]
+    fn test_snapshot_selected_source_indices_and_collect_from_indices_parity() {
+        use super::{
+            collect_selected_lines_from_indices, collect_selected_lines_text,
+            snapshot_selected_source_indices, CopyCapReason, CopyCollectionOutcome,
+            MAX_CLIPBOARD_COPY_BYTES, MAX_CLIPBOARD_COPY_LINES,
+        };
+
+        let total = MAX_CLIPBOARD_COPY_LINES + 50;
+        let visible_indices: Vec<usize> = (0..total).collect();
+        let mut sel = SelectionModel::new();
+        sel.select_range(0, total + 10, total - 1); // includes out-of-bounds tail rows
+
+        let snap = snapshot_selected_source_indices(&sel, &visible_indices);
+        assert_eq!(snap.len(), MAX_CLIPBOARD_COPY_LINES + 1);
+        assert_eq!(snap[0], 0);
+        assert_eq!(snap[MAX_CLIPBOARD_COPY_LINES], MAX_CLIPBOARD_COPY_LINES);
+
+        // Parity across normal, blank, line-capped, byte-capped, and truncated cases
+        let mut stream = StreamLogBuffer::new(10, 2);
+        stream.append_chunk(vec![
+            "alpha\r\n".to_string(),
+            "\n".to_string(),
+            "omega\n".to_string(),
+        ]);
+        let src = ActiveLogSource::Stream(stream);
+        let res = FilterResult {
+            visible_indices: vec![0, 1, 2],
+            ..Default::default()
+        };
+
+        let mut blank_sel = SelectionModel::new();
+        blank_sel.select(1, 1);
+        let blank_snap = snapshot_selected_source_indices(&blank_sel, &res.visible_indices);
+        assert_eq!(
+            collect_selected_lines_from_indices(
+                &blank_snap,
+                blank_sel.selected_count(),
+                Some(&src)
+            ),
+            CopyCollectionOutcome::SingleBlankLine
+        );
+        assert_eq!(
+            collect_selected_lines_text(&blank_sel, Some(&res), Some(&src)),
+            CopyCollectionOutcome::SingleBlankLine
+        );
+
+        let mut pair_sel = SelectionModel::new();
+        pair_sel.select(0, 0);
+        pair_sel.toggle_row(2, &res.visible_indices);
+        let pair_snap = snapshot_selected_source_indices(&pair_sel, &res.visible_indices);
+        assert_eq!(
+            collect_selected_lines_from_indices(&pair_snap, pair_sel.selected_count(), Some(&src)),
+            collect_selected_lines_text(&pair_sel, Some(&res), Some(&src))
+        );
+
+        // Line cap parity via collect_selected_lines_from_indices
+        let mut big_stream = StreamLogBuffer::new(total + 10, 10);
+        big_stream.append_chunk((0..total).map(|i| format!("l{i}\n")).collect());
+        let big_src = ActiveLogSource::Stream(big_stream);
+        match collect_selected_lines_from_indices(&snap, sel.selected_count(), Some(&big_src)) {
+            CopyCollectionOutcome::Collected(c) => {
+                assert_eq!(c.copied_line_count, MAX_CLIPBOARD_COPY_LINES);
+                assert_eq!(
+                    c.cap_reason,
+                    Some(CopyCapReason::Lines {
+                        limit: MAX_CLIPBOARD_COPY_LINES
+                    })
+                );
+            }
+            other => panic!("Expected line-capped Collected, got {other:?}"),
+        }
+
+        // Byte cap parity
+        let huge = "x".repeat(MAX_CLIPBOARD_COPY_BYTES + 128);
+        let mut huge_stream = StreamLogBuffer::new(10, 2);
+        huge_stream.append_chunk(vec![huge]);
+        let huge_src = ActiveLogSource::Stream(huge_stream);
+        match collect_selected_lines_from_indices(&[0], 1, Some(&huge_src)) {
+            CopyCollectionOutcome::Collected(c) => {
+                assert_eq!(c.text.len(), MAX_CLIPBOARD_COPY_BYTES);
+                assert_eq!(
+                    c.cap_reason,
+                    Some(CopyCapReason::Bytes {
+                        limit: MAX_CLIPBOARD_COPY_BYTES
+                    })
+                );
+            }
+            other => panic!("Expected byte-capped Collected, got {other:?}"),
+        }
+
+        // Truncated mmap source returns EmptySelection
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            let mut tmp = tempfile::NamedTempFile::new().expect("temp file");
+            tmp.write_all(b"line0\nline1\n").expect("write");
+            tmp.flush().expect("flush");
+            let mmap_buf =
+                loganalysis_core::FileLogBuffer::open_mmap(tmp.path()).expect("open_mmap");
+            let mmap_src = ActiveLogSource::File(mmap_buf);
+            tmp.as_file().set_len(1).expect("truncate");
+            tmp.as_file().sync_all().expect("sync");
+            assert_eq!(
+                collect_selected_lines_from_indices(&[0, 1], 2, Some(&mmap_src)),
+                CopyCollectionOutcome::EmptySelection
+            );
+        }
     }
 }

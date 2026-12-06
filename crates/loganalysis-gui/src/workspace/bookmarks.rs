@@ -67,7 +67,17 @@ impl LogAnalysisWorkspace {
             return;
         }
 
-        let curr_src_idx = self.selection.anchor_source_idx.unwrap_or(0);
+        let curr_src_idx = self
+            .filter_result
+            .as_deref()
+            .and_then(|res| {
+                crate::selection::resolve_selected_source_idx(
+                    &res.visible_indices,
+                    self.selection.selected_row,
+                )
+            })
+            .or(self.selection.anchor_source_idx)
+            .unwrap_or(0);
         let next_idx = self
             .bookmarks
             .next_bookmark(curr_src_idx)
@@ -111,7 +121,17 @@ impl LogAnalysisWorkspace {
             return;
         }
 
-        let curr_src_idx = self.selection.anchor_source_idx.unwrap_or(usize::MAX);
+        let curr_src_idx = self
+            .filter_result
+            .as_deref()
+            .and_then(|res| {
+                crate::selection::resolve_selected_source_idx(
+                    &res.visible_indices,
+                    self.selection.selected_row,
+                )
+            })
+            .or(self.selection.anchor_source_idx)
+            .unwrap_or(usize::MAX);
         let prev_idx = self
             .bookmarks
             .prev_bookmark(curr_src_idx)

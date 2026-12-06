@@ -1479,16 +1479,16 @@ impl LogAnalysisWorkspace {
                 .then_some(self.split_view.secondary_log_source.as_deref())
                 .flatten(),
         )
-        .map(|(is_secondary_pane, sel, _res, _src)| {
+        .map(|(is_secondary_pane, sel, res, _src)| {
             (
                 is_secondary_pane,
-                sel.anchor_source_idx,
+                resolve_status_source_idx(sel, Some(res)),
                 sel.selected_row,
                 sel.selected_count(),
             )
         });
 
-        if let Some((is_secondary_pane, anchor_source_idx, selected_row, selected_count)) = resolved
+        if let Some((is_secondary_pane, status_source_idx, selected_row, selected_count)) = resolved
         {
             let (src_opt, filter_res_opt) = if is_secondary_pane {
                 (
@@ -1502,7 +1502,7 @@ impl LogAnalysisWorkspace {
                 if self.handle_truncated_source_if_detected(&src, is_secondary_pane, cx) {
                     return;
                 }
-                if let Some(source_idx) = anchor_source_idx {
+                if let Some(source_idx) = status_source_idx {
                     let compiled = self.ensure_cached_stream_filters();
                     if src.get_raw_line(source_idx).is_some() {
                         let mut base = resolve_status_line_for_selection(
@@ -2248,6 +2248,17 @@ pub(crate) fn reset_horizontal_scroll_offset(handle: &UniformListScrollHandle) {
         state.base_handle.set_offset(point(px(0.0), cur.y));
     }
     drop(state);
+}
+
+/// Resolves the visible source line index corresponding to `selection.selected_row`
+/// for status-bar attribution without reading a hidden sticky `anchor_source_idx`.
+pub(crate) fn resolve_status_source_idx(
+    selection: &SelectionModel,
+    filter_result: Option<&FilterResult>,
+) -> Option<usize> {
+    filter_result.and_then(|res| {
+        crate::selection::resolve_selected_source_idx(&res.visible_indices, selection.selected_row)
+    })
 }
 
 /// Preserves or clears `selection` using nearest-anchor lookup without modifying viewport scroll.
@@ -3102,6 +3113,30 @@ mod tests {
         // Clears completely when filter_result is None
         assert_eq!(preserve_selection_anchor_only(&mut sel, None), None);
         assert!(sel.is_empty());
+    }
+
+    #[test]
+    fn test_resolve_status_source_idx_follows_snapped_visible_row_without_overwriting_anchor() {
+        use super::{preserve_selection_anchor_only, resolve_status_source_idx};
+        use crate::selection::SelectionModel;
+        use loganalysis_core::FilterResult;
+
+        let res = FilterResult {
+            visible_indices: vec![10, 20, 30, 40],
+            ..Default::default()
+        };
+
+        let mut sel = SelectionModel::new();
+        sel.select(5, 25);
+        assert_eq!(
+            preserve_selection_anchor_only(&mut sel, Some(&res)),
+            Some(2)
+        );
+        // Sticky anchor remains 25 so toggling the filter off snaps back to the original line,
+        // while status attribution resolves the snapped visible row (visible_indices[2] == 30).
+        assert_eq!(sel.anchor_source_idx, Some(25));
+        assert_eq!(resolve_status_source_idx(&sel, Some(&res)), Some(30));
+        assert_eq!(resolve_status_source_idx(&sel, None), None);
     }
 
     #[test]
