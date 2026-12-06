@@ -225,6 +225,7 @@ pub struct LogAnalysisWorkspace {
     pub(crate) update_check_gen: u64,
     pub(crate) is_update_modal_open: bool,
     pub(crate) update_notes_scroll_handle: ScrollHandle,
+    pub(crate) dismissed_update_toast_tag: Option<String>,
 }
 
 /// Priority action to execute when Escape key is pressed in the application,
@@ -648,6 +649,7 @@ impl LogAnalysisWorkspace {
             update_check_gen: 0,
             is_update_modal_open: false,
             update_notes_scroll_handle: ScrollHandle::new(),
+            dismissed_update_toast_tag: None,
         };
         workspace.load_recent_files_async(cx);
         workspace.load_pattern_history_async(cx);

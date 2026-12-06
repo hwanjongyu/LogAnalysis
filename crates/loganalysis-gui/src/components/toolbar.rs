@@ -4,6 +4,9 @@ use loganalysis_core::LogSource;
 
 use crate::components::tooltip::render_tooltip;
 use crate::theme::Theme;
+use crate::workspace::updater::{
+    format_display_tag, should_show_toolbar_update_badge, UpdateCheckState, UpdateSettings,
+};
 use crate::workspace::LogAnalysisWorkspace;
 
 pub fn render_kbd_badge(shortcut: &'static str, theme: Theme) -> impl IntoElement {
@@ -39,6 +42,25 @@ pub const UNIFIED_HEADER_HEIGHT: f32 = 38.0;
 
 /// Target dimensions in logical pixels for the app branding logo pill.
 pub const LOGO_PILL_SIZE: f32 = 18.0;
+
+/// Canonical DOM element ID for the conditional top-toolbar update badge.
+pub const TOOLBAR_UPDATE_BADGE_DOM_ID: &str = "btn-toolbar-update";
+
+/// Returns the formatted display tag (e.g. `"v0.2.8"`) for `btn-toolbar-update`,
+/// or `None` when the toolbar update badge should be hidden.
+pub(crate) fn resolve_toolbar_update_badge_tag(
+    state: &UpdateCheckState,
+    settings: &UpdateSettings,
+    is_zen_mode: bool,
+) -> Option<String> {
+    if !should_show_toolbar_update_badge(state, settings, is_zen_mode) {
+        return None;
+    }
+    match state {
+        UpdateCheckState::UpdateAvailable(info) => Some(format_display_tag(&info.tag_name)),
+        _ => None,
+    }
+}
 
 /// Canonical DOM element IDs for the 16 controls/sections inside the unified compact header.
 pub const HEADER_CONTRACT_DOM_IDS: [&str; 16] = [
@@ -631,6 +653,40 @@ pub fn render_unified_header(
                         }))
                         .child("🔍 Find"),
                 )
+                // Conditional Update Available Badge (btn-toolbar-update)
+                .when_some(
+                    resolve_toolbar_update_badge_tag(
+                        &workspace.update_check_state,
+                        &workspace.update_settings,
+                        workspace.is_zen_mode,
+                    ),
+                    |parent, tag| {
+                        let tooltip_text = format!(
+                            "Update available ({tag}) — click to view release notes"
+                        );
+                        parent.child(
+                            div()
+                                .id(TOOLBAR_UPDATE_BADGE_DOM_ID)
+                                .px(px(7.0))
+                                .py(px(3.0))
+                                .rounded_md()
+                                .border_1()
+                                .border_color(theme.accent)
+                                .bg(theme.accent_muted)
+                                .hover(move |s| s.bg(theme.accent_hover).text_color(rgb(0xffffff)))
+                                .tooltip(render_tooltip(tooltip_text, None, theme))
+                                .text_color(theme.accent_muted_fg)
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.open_update_modal(cx);
+                                }))
+                                .child(format!("↑ {tag}")),
+                        )
+                    },
+                )
                 // Overflow Menu Button (btn-toolbar-overflow-menu, ⋯)
                 .child(
                     div()
@@ -1070,4 +1126,90 @@ fn render_device_dropdown(
                 })
                 .collect()
         })
+}
+
+#[cfg(test)]
+mod tests {
+    // Explicit imports: `super::*` would pull in `gpui::test`, shadowing the std `#[test]` attribute.
+    use super::{resolve_toolbar_update_badge_tag, TOOLBAR_UPDATE_BADGE_DOM_ID};
+    use crate::theme::{rgba_to_rgb24, Theme};
+    use crate::workspace::updater::{ReleaseInfo, UpdateCheckState, UpdateSettings};
+
+    #[test]
+    fn test_resolve_toolbar_update_badge_tag() {
+        assert_eq!(TOOLBAR_UPDATE_BADGE_DOM_ID, "btn-toolbar-update");
+
+        let release = ReleaseInfo {
+            tag_name: "0.2.8".to_string(),
+            html_url: "https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.8".to_string(),
+            ..Default::default()
+        };
+        let available = UpdateCheckState::UpdateAvailable(release);
+        let default_settings = UpdateSettings::default();
+
+        // Visible when UpdateAvailable, unskipped, and not in Zen mode
+        assert_eq!(
+            resolve_toolbar_update_badge_tag(&available, &default_settings, false),
+            Some("v0.2.8".to_string())
+        );
+
+        // Hidden in Zen mode
+        assert_eq!(
+            resolve_toolbar_update_badge_tag(&available, &default_settings, true),
+            None
+        );
+
+        // Hidden when skipped (with case/prefix normalization)
+        let skipped = UpdateSettings {
+            skipped_version: Some("V0.2.8".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_toolbar_update_badge_tag(&available, &skipped, false),
+            None
+        );
+
+        // Newer release bypasses older skipped version
+        let newer_available = UpdateCheckState::UpdateAvailable(ReleaseInfo {
+            tag_name: "v0.2.9".to_string(),
+            html_url: "https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.9".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(
+            resolve_toolbar_update_badge_tag(&newer_available, &skipped, false),
+            Some("v0.2.9".to_string())
+        );
+
+        // Hidden for non-available states
+        for state in [
+            UpdateCheckState::Idle,
+            UpdateCheckState::Checking,
+            UpdateCheckState::UpToDate {
+                checked_version: "0.2.8".to_string(),
+                release: None,
+            },
+            UpdateCheckState::Error("network error".to_string()),
+        ] {
+            assert_eq!(
+                resolve_toolbar_update_badge_tag(&state, &default_settings, false),
+                None
+            );
+        }
+
+        // Resting and hover WCAG AA contrast in both Dark and Light themes
+        for (name, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
+            assert!(
+                loganalysis_core::contrast_ratio(
+                    rgba_to_rgb24(theme.accent_muted),
+                    rgba_to_rgb24(theme.accent_muted_fg)
+                ) >= 4.5,
+                "{name} theme: btn-toolbar-update resting contrast must meet WCAG AA >= 4.5:1"
+            );
+            assert!(
+                loganalysis_core::contrast_ratio(rgba_to_rgb24(theme.accent_hover), 0xffffff)
+                    >= 4.5,
+                "{name} theme: btn-toolbar-update hover contrast must meet WCAG AA >= 4.5:1"
+            );
+        }
+    }
 }

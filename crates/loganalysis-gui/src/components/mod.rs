@@ -10,3 +10,4 @@ pub mod timeline_sparkline;
 pub mod titlebar;
 pub mod toolbar;
 pub mod tooltip;
+pub mod update_toast;

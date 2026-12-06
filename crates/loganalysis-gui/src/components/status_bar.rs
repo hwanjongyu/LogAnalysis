@@ -3,7 +3,9 @@ use gpui::*;
 use loganalysis_core::LogSource;
 
 use crate::components::tooltip::render_tooltip;
-use crate::workspace::updater::{format_display_tag, UpdateCheckState};
+use crate::workspace::updater::{
+    format_display_tag, should_show_status_update_pill, UpdateCheckState,
+};
 use crate::workspace::LogAnalysisWorkspace;
 
 pub fn render_status_bar(
@@ -367,13 +369,18 @@ pub fn render_status_bar(
                 )
                 // Update-Available Pill (hidden when version is skipped)
                 .when_some(
-                    match &workspace.update_check_state {
-                        UpdateCheckState::UpdateAvailable(info)
-                            if !workspace.update_settings.is_version_skipped(&info.tag_name) =>
-                        {
-                            Some(format_display_tag(&info.tag_name))
+                    if should_show_status_update_pill(
+                        &workspace.update_check_state,
+                        &workspace.update_settings,
+                    ) {
+                        match &workspace.update_check_state {
+                            UpdateCheckState::UpdateAvailable(info) => {
+                                Some(format_display_tag(&info.tag_name))
+                            }
+                            _ => None,
                         }
-                        _ => None,
+                    } else {
+                        None
                     },
                     |parent, normalized_tag| {
                         let tooltip_text = format!(

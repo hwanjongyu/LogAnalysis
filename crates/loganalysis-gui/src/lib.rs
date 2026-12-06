@@ -23,6 +23,7 @@ use components::resize_border::render_window_resize_borders;
 use components::status_bar::render_status_bar;
 use components::timeline_sparkline::{render_timeline_sparkline, should_render_timeline_ribbon};
 use components::toolbar::render_unified_header;
+use components::update_toast::render_update_toast;
 use modals::bookmark_drawer::render_bookmark_drawer;
 use modals::command_palette::render_command_palette;
 use modals::filter_edit_modal::render_filter_edit_modal;
@@ -277,6 +278,7 @@ impl Render for LogAnalysisWorkspace {
         let filter_splitter_el = render_filter_dock_splitter(self, cx);
         let log_viewport_el = render_log_viewport(self, cx);
         let status_bar_el = render_status_bar(self, cx);
+        let update_toast_el = render_update_toast(self, cx);
         let modal_el = render_filter_edit_modal(self, cx);
         let palette_el = render_command_palette(self, cx);
         let bookmark_drawer_el = render_bookmark_drawer(self, cx);
@@ -793,6 +795,7 @@ impl Render for LogAnalysisWorkspace {
             .when(workspace_shows_status_bar(self.is_zen_mode), |s| {
                 s.child(status_bar_el)
             })
+            .children(update_toast_el)
             .children(modal_el)
             .children(palette_el)
             .children(bookmark_drawer_el)

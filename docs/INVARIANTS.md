@@ -148,9 +148,11 @@
 - Network checks use HTTPS-only `rustls` with native root certificates, a 256 KiB response body cap, 5s/8s timeouts, printable-ASCII ETag normalization, and strict SemVer leading-zero rejection (`parse_semver_core`).
 - Redirects use `max_redirects(0)` inside a manual 5-hop loop gated by host-pinned `validate_github_api_redirect_url`; user-facing release links pass the `validate_release_url` allowlist.
 - Stage 1 never downloads or executes release binaries, and manual checks coalesce in-flight requests via `should_start_manual_update_check`.
+- Update notifications follow a dual-tier model: session-only `dismissed_update_toast_tag` (in-memory only, never persisted to `update_settings.json`, reconciled across all `UpdateCheckState` transitions via `reconcile_dismissed_toast_tag`) suppresses only `update-toast-card` for matching SemVer tags (`tags_match`), while `UpdateSettings.skipped_version` persists atomically (`[INV-10]`) and suppresses all notification surfaces (`update-toast-card`, `btn-toolbar-update`, `btn-status-update-available`).
 
 ### `[INV-18]` Modal Focus Exclusivity, Escape Priority & Year-Rollover Timestamp Integrity
 - Keyboard dispatch isolates active overlays via `ModalKeyLayer` / `EscapeAction` (`workspace/mod.rs`) and `InputFocusTarget::FilterRuleSearch` (`lib.rs`) so Escape and text input only affect the top-most target.
+- `update-toast-card` is strictly non-blocking and non-modal: it never uses a full-screen `.inset_0()` backdrop, never enters `is_blocking_modal_open`, never steals `InputFocusTarget`, and never intercepts `Escape` (`determine_escape_action`).
 - Chronological year-rollover normalization preserves order independence in `MergedLogBuffer`, avoids Feb 29 leap-year panics, and routes timestamp reads uniformly through `LogSource::get_timestamp_micros`.
 
 ### `[INV-19]` CI / Release Supply-Chain & Packaging Gates
@@ -171,7 +173,7 @@ Before committing changes, the following quality gates must be satisfied:
 1. **Formatting**: `cargo fmt --all -- --check` (0 diffs).
 2. **Workspace Compilation**: `cargo check --workspace --all-targets` (0 warnings).
 3. **Strict Lints**: `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings).
-4. **Automated Test Suite**: `cargo test --workspace` (573/573 tests pass, 0 failed, 0 ignored).
+4. **Automated Test Suite**: `cargo test --workspace` (584/584 tests pass, 0 failed, 0 ignored).
 5. **Rustdoc Validation**: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` (0 warnings).
 6. **Supply Chain & Dependency Checks**: `cargo audit` and `cargo deny check`.
 7. **Dialog Specifications**: Verify `*.log`, `*.txt`, `*.json`, `*.html`, `*.*` filters are tested in `dialogs::tests`.

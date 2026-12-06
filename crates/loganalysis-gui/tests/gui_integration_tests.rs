@@ -2282,3 +2282,314 @@ fn test_workflows_pin_immutable_40_char_shas_and_least_privilege_permissions() {
         "release.yml must scope `attestations: write` exclusively to the `publish-release` job"
     );
 }
+
+#[test]
+fn test_toolbar_update_badge_dom_id_disjoint_from_core_header_contract() {
+    use loganalysis_gui::components::titlebar::WINDOW_CONTROL_DOM_IDS;
+    use loganalysis_gui::components::toolbar::{
+        HEADER_CONTRACT_DOM_IDS, TOOLBAR_UPDATE_BADGE_DOM_ID,
+    };
+
+    assert_eq!(TOOLBAR_UPDATE_BADGE_DOM_ID, "btn-toolbar-update");
+    assert_eq!(HEADER_CONTRACT_DOM_IDS.len(), 16);
+    assert_eq!(WINDOW_CONTROL_DOM_IDS.len(), 4);
+
+    let core_ids: HashSet<&str> = HEADER_CONTRACT_DOM_IDS
+        .iter()
+        .chain(WINDOW_CONTROL_DOM_IDS.iter())
+        .copied()
+        .collect();
+    assert_eq!(core_ids.len(), 20);
+    assert!(
+        !core_ids.contains(TOOLBAR_UPDATE_BADGE_DOM_ID),
+        "TOOLBAR_UPDATE_BADGE_DOM_ID must remain disjoint from the 20-ID core header contract"
+    );
+}
+
+#[test]
+fn test_update_notification_surfaces_visibility_and_lifecycle_transitions() {
+    use loganalysis_gui::workspace::updater::{
+        reconcile_dismissed_toast_tag, resolve_update_notification_visibility, ReleaseInfo,
+        UpdateCheckState, UpdateNotificationVisibility, UpdateSettings,
+    };
+    use loganalysis_gui::workspace_shows_status_bar;
+
+    let rel_028 = ReleaseInfo {
+        tag_name: "v0.2.8".to_string(),
+        html_url: "https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.8".to_string(),
+        ..Default::default()
+    };
+    let rel_029 = ReleaseInfo {
+        tag_name: "v0.2.9".to_string(),
+        html_url: "https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.9".to_string(),
+        ..Default::default()
+    };
+
+    let mut settings = UpdateSettings::default();
+    let mut state = UpdateCheckState::UpdateAvailable(rel_028.clone());
+    let mut dismissed_tag: Option<String> = None;
+
+    // 1. Primary discovery: all three surfaces visible
+    assert_eq!(
+        resolve_update_notification_visibility(
+            &state,
+            &settings,
+            dismissed_tag.as_deref(),
+            false,
+            false,
+            false
+        ),
+        UpdateNotificationVisibility {
+            show_toast: true,
+            show_toolbar_badge: true,
+            show_status_pill: true,
+        }
+    );
+
+    // 2. Session dismissal hides only the toast; toolbar badge & status pill remain visible
+    dismissed_tag = Some(rel_028.tag_name.clone());
+    assert_eq!(
+        resolve_update_notification_visibility(
+            &state,
+            &settings,
+            dismissed_tag.as_deref(),
+            false,
+            false,
+            false
+        ),
+        UpdateNotificationVisibility {
+            show_toast: false,
+            show_toolbar_badge: true,
+            show_status_pill: true,
+        }
+    );
+
+    // 3. Same version with different prefix/casing remains dismissed across background refresh
+    let normalized_state = UpdateCheckState::UpdateAvailable(ReleaseInfo {
+        tag_name: "0.2.8".to_string(),
+        ..rel_028.clone()
+    });
+    reconcile_dismissed_toast_tag(&mut dismissed_tag, &normalized_state, false);
+    assert_eq!(dismissed_tag.as_deref(), Some("v0.2.8"));
+    assert!(
+        !resolve_update_notification_visibility(
+            &normalized_state,
+            &settings,
+            dismissed_tag.as_deref(),
+            false,
+            false,
+            false
+        )
+        .show_toast
+    );
+
+    // 4. Newer version clears stale dismissal and re-surfaces the toast
+    state = UpdateCheckState::UpdateAvailable(rel_029.clone());
+    reconcile_dismissed_toast_tag(&mut dismissed_tag, &state, false);
+    assert_eq!(dismissed_tag, None);
+    assert_eq!(
+        resolve_update_notification_visibility(
+            &state,
+            &settings,
+            dismissed_tag.as_deref(),
+            false,
+            false,
+            false
+        ),
+        UpdateNotificationVisibility {
+            show_toast: true,
+            show_toolbar_badge: true,
+            show_status_pill: true,
+        }
+    );
+
+    // 5. UpdateAvailable arriving while UpdateModal is open records dismissal so closing modal keeps toast hidden
+    let mut modal_open_dismissed: Option<String> = Some("v0.2.8".to_string());
+    reconcile_dismissed_toast_tag(&mut modal_open_dismissed, &state, true);
+    assert_eq!(modal_open_dismissed.as_deref(), Some("v0.2.9"));
+    assert_eq!(
+        resolve_update_notification_visibility(
+            &state,
+            &settings,
+            modal_open_dismissed.as_deref(),
+            false,
+            false,
+            false
+        ),
+        UpdateNotificationVisibility {
+            show_toast: false,
+            show_toolbar_badge: true,
+            show_status_pill: true,
+        }
+    );
+
+    // 6. Zen mode hides all notification surfaces and unmounts status bar; exiting Zen restores them while preserving session dismissal
+    assert!(!workspace_shows_status_bar(true));
+    assert_eq!(
+        resolve_update_notification_visibility(
+            &state,
+            &settings,
+            modal_open_dismissed.as_deref(),
+            true,
+            false,
+            false
+        ),
+        UpdateNotificationVisibility {
+            show_toast: false,
+            show_toolbar_badge: false,
+            show_status_pill: false,
+        }
+    );
+    assert!(workspace_shows_status_bar(false));
+    assert_eq!(
+        resolve_update_notification_visibility(
+            &state,
+            &settings,
+            modal_open_dismissed.as_deref(),
+            false,
+            false,
+            false
+        ),
+        UpdateNotificationVisibility {
+            show_toast: false,
+            show_toolbar_badge: true,
+            show_status_pill: true,
+        }
+    );
+    assert_eq!(
+        resolve_update_notification_visibility(&state, &settings, None, false, false, false),
+        UpdateNotificationVisibility {
+            show_toast: true,
+            show_toolbar_badge: true,
+            show_status_pill: true,
+        }
+    );
+
+    // 7. Skipping the version suppresses all three notification surfaces and clears session dismissal; newer version re-surfaces all three
+    settings.skipped_version = Some("0.2.9".to_string());
+    dismissed_tag = None;
+    assert_eq!(
+        resolve_update_notification_visibility(
+            &state,
+            &settings,
+            dismissed_tag.as_deref(),
+            false,
+            false,
+            false
+        ),
+        UpdateNotificationVisibility {
+            show_toast: false,
+            show_toolbar_badge: false,
+            show_status_pill: false,
+        }
+    );
+    let rel_0210 = ReleaseInfo {
+        tag_name: "v0.2.10".to_string(),
+        html_url: "https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.10".to_string(),
+        ..Default::default()
+    };
+    let state_0210 = UpdateCheckState::UpdateAvailable(rel_0210);
+    assert_eq!(
+        resolve_update_notification_visibility(
+            &state_0210,
+            &settings,
+            dismissed_tag.as_deref(),
+            false,
+            false,
+            false
+        ),
+        UpdateNotificationVisibility {
+            show_toast: true,
+            show_toolbar_badge: true,
+            show_status_pill: true,
+        }
+    );
+
+    // 8. Checking preserves dismissal state and hides surfaces; UpToDate / Error reset dismissal and stay hidden
+    let mut checking_dismissed = Some("v0.2.8".to_string());
+    reconcile_dismissed_toast_tag(&mut checking_dismissed, &UpdateCheckState::Checking, false);
+    assert_eq!(checking_dismissed.as_deref(), Some("v0.2.8"));
+    assert_eq!(
+        resolve_update_notification_visibility(
+            &UpdateCheckState::Checking,
+            &settings,
+            checking_dismissed.as_deref(),
+            false,
+            false,
+            false
+        ),
+        UpdateNotificationVisibility {
+            show_toast: false,
+            show_toolbar_badge: false,
+            show_status_pill: false,
+        }
+    );
+    reconcile_dismissed_toast_tag(
+        &mut checking_dismissed,
+        &UpdateCheckState::UpToDate {
+            checked_version: "0.2.9".to_string(),
+            release: None,
+        },
+        false,
+    );
+    assert_eq!(checking_dismissed, None);
+
+    let mut err_dismissed = Some("v0.2.9".to_string());
+    let err_state = UpdateCheckState::Error("network timeout".to_string());
+    reconcile_dismissed_toast_tag(&mut err_dismissed, &err_state, false);
+    assert_eq!(err_dismissed, None);
+    assert_eq!(
+        resolve_update_notification_visibility(&err_state, &settings, None, false, false, false),
+        UpdateNotificationVisibility {
+            show_toast: false,
+            show_toolbar_badge: false,
+            show_status_pill: false,
+        }
+    );
+}
+
+#[test]
+fn test_escape_priority_unaffected_by_update_toast() {
+    use loganalysis_gui::workspace::updater::{
+        resolve_update_notification_visibility, ReleaseInfo, UpdateCheckState, UpdateSettings,
+    };
+    use loganalysis_gui::workspace::{determine_escape_action, EscapeAction};
+
+    let release = ReleaseInfo {
+        tag_name: "v0.2.8".to_string(),
+        html_url: "https://github.com/hwanjongyu/LogAnalysis/releases/tag/v0.2.8".to_string(),
+        ..Default::default()
+    };
+    let state = UpdateCheckState::UpdateAvailable(release);
+    let settings = UpdateSettings::default();
+
+    // Even when the floating update toast is actively visible, Escape priority remains unchanged
+    let vis = resolve_update_notification_visibility(&state, &settings, None, false, false, false);
+    assert!(vis.show_toast);
+
+    // 11-level Escape priority chain behaves identically
+    assert_eq!(
+        determine_escape_action(true, true, true, true, true, true, true, true, true, true),
+        EscapeAction::CloseOverflowMenu
+    );
+    assert_eq!(
+        determine_escape_action(false, false, false, false, false, true, true, true, true, true),
+        EscapeAction::CloseUpdateModal
+    );
+    assert_eq!(
+        determine_escape_action(false, false, false, false, false, false, false, false, true, true),
+        EscapeAction::CloseLineDetail
+    );
+    assert_eq!(
+        determine_escape_action(
+            false, false, false, false, false, false, false, false, false, true
+        ),
+        EscapeAction::ClearSelection
+    );
+    assert_eq!(
+        determine_escape_action(
+            false, false, false, false, false, false, false, false, false, false
+        ),
+        EscapeAction::None
+    );
+}

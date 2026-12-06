@@ -12,13 +12,16 @@ use crate::types::InputFocusTarget;
 pub use client::{apply_fallback_release_to_settings, check_github_latest_release};
 pub use model::{
     build_conditional_etag, current_epoch_secs, format_display_tag, format_published_date,
-    is_newer_version, is_update_check_current, load_update_settings_from_path,
-    merge_check_outcome_into_settings, merge_loaded_update_settings, next_update_check_gen,
-    parse_github_release_json, parse_redirect_location_release, parse_semver_core,
-    parse_sha256_sums, platform_asset_name, resolve_check_outcome_from_304, sanitize_release_notes,
-    save_update_settings_to_path, should_run_auto_check, update_settings_path,
-    validate_github_api_redirect_url, validate_release_url, ReleaseAsset, ReleaseInfo, SemVerCore,
-    UpdateCheckState, UpdateError, UpdateSettings, ALLOWED_RELEASE_URL_PREFIX,
+    is_newer_version, is_update_check_current, is_update_toast_dismissed,
+    load_update_settings_from_path, merge_check_outcome_into_settings,
+    merge_loaded_update_settings, next_update_check_gen, parse_github_release_json,
+    parse_redirect_location_release, parse_semver_core, parse_sha256_sums, platform_asset_name,
+    reconcile_dismissed_toast_tag, resolve_check_outcome_from_304,
+    resolve_update_notification_visibility, sanitize_release_notes, save_update_settings_to_path,
+    should_run_auto_check, should_show_status_update_pill, should_show_toolbar_update_badge,
+    should_show_update_toast, tags_match, update_settings_path, validate_github_api_redirect_url,
+    validate_release_url, ReleaseAsset, ReleaseInfo, SemVerCore, UpdateCheckState, UpdateError,
+    UpdateNotificationVisibility, UpdateSettings, ALLOWED_RELEASE_URL_PREFIX,
     GITHUB_API_LATEST_URL, GITHUB_WEB_LATEST_URL, MANUAL_CHECK_TIMEOUT_SECS,
     MAX_GITHUB_RESPONSE_BYTES, MAX_RELEASE_NOTES_CHARS, MAX_RELEASE_URL_BYTES,
     MAX_UPDATE_SETTINGS_BYTES, STARTUP_CHECK_TIMEOUT_SECS, UPDATE_CHECK_INTERVAL_SECS,
@@ -26,6 +29,15 @@ pub use model::{
 };
 
 impl LogAnalysisWorkspace {
+    fn apply_update_check_state(&mut self, new_state: UpdateCheckState) {
+        reconcile_dismissed_toast_tag(
+            &mut self.dismissed_update_toast_tag,
+            &new_state,
+            self.is_update_modal_open,
+        );
+        self.update_check_state = new_state;
+    }
+
     /// Loads `update_settings.json` asynchronously and performs a throttled silent startup check.
     pub fn load_update_settings_and_maybe_check_async(&mut self, cx: &mut Context<Self>) {
         let bg_executor = cx.background_executor().clone();
@@ -62,8 +74,9 @@ impl LogAnalysisWorkspace {
                 if workspace.update_check_gen == 0 {
                     if let Some(cached) = workspace.update_settings.cached_latest_release.clone() {
                         if is_newer_version(&cached.tag_name, env!("CARGO_PKG_VERSION")) {
-                            workspace.update_check_state =
-                                UpdateCheckState::UpdateAvailable(cached);
+                            workspace.apply_update_check_state(UpdateCheckState::UpdateAvailable(
+                                cached,
+                            ));
                         }
                     }
 
@@ -105,7 +118,7 @@ impl LogAnalysisWorkspace {
                             &mut workspace.update_settings,
                             outcome_settings,
                         );
-                        workspace.update_check_state = new_state;
+                        workspace.apply_update_check_state(new_state);
                         workspace.persist_update_settings_async(cx);
                         cx.notify();
                     }
@@ -130,7 +143,7 @@ impl LogAnalysisWorkspace {
         }
         let check_gen = next_update_check_gen(&mut self.update_check_gen);
         let settings_snapshot = self.update_settings.clone();
-        self.update_check_state = UpdateCheckState::Checking;
+        self.apply_update_check_state(UpdateCheckState::Checking);
         cx.notify();
 
         let bg_executor = cx.background_executor().clone();
@@ -156,7 +169,7 @@ impl LogAnalysisWorkspace {
                             &mut workspace.update_settings,
                             outcome_settings,
                         );
-                        workspace.update_check_state = new_state;
+                        workspace.apply_update_check_state(new_state);
                         workspace.persist_update_settings_async(cx);
                     }
                     Err(err) => {
@@ -164,7 +177,8 @@ impl LogAnalysisWorkspace {
                             "UPDATE",
                             &format!("Manual update check failed: {err}"),
                         );
-                        workspace.update_check_state = UpdateCheckState::Error(err.to_string());
+                        workspace
+                            .apply_update_check_state(UpdateCheckState::Error(err.to_string()));
                     }
                 }
                 cx.notify();
@@ -185,6 +199,9 @@ impl LogAnalysisWorkspace {
         }
         self.input_focus = InputFocusTarget::None;
         self.is_update_modal_open = true;
+        if let UpdateCheckState::UpdateAvailable(info) = &self.update_check_state {
+            self.dismissed_update_toast_tag = Some(info.tag_name.clone());
+        }
         self.update_notes_scroll_handle
             .set_offset(point(px(0.0), px(0.0)));
     }
@@ -209,6 +226,22 @@ impl LogAnalysisWorkspace {
     pub fn close_update_modal(&mut self, cx: &mut Context<Self>) {
         if self.is_update_modal_open {
             self.is_update_modal_open = false;
+            if let UpdateCheckState::UpdateAvailable(info) = &self.update_check_state {
+                self.dismissed_update_toast_tag = Some(info.tag_name.clone());
+            }
+            cx.notify();
+        }
+    }
+
+    /// Dismisses the floating bottom-right update toast for the currently available
+    /// release version for the remainder of the session.
+    pub fn dismiss_update_toast(&mut self, cx: &mut Context<Self>) {
+        let tag = match &self.update_check_state {
+            UpdateCheckState::UpdateAvailable(info) => Some(info.tag_name.clone()),
+            _ => None,
+        };
+        if let Some(tag) = tag {
+            self.dismissed_update_toast_tag = Some(tag);
             cx.notify();
         }
     }
@@ -238,6 +271,7 @@ impl LogAnalysisWorkspace {
         };
         self.update_settings.skipped_version = Some(tag.clone());
         self.update_settings_user_edit_gen = self.update_settings_user_edit_gen.wrapping_add(1);
+        self.dismissed_update_toast_tag = None;
         let display = format_display_tag(&tag);
         self.status_text = format!("Skipped update notification for {display}").into();
         self.persist_update_settings_async(cx);
@@ -268,7 +302,7 @@ impl LogAnalysisWorkspace {
             Ok(u) => u,
             Err(err) => {
                 crate::logging::log_event("UPDATE", &err.to_string());
-                self.update_check_state = UpdateCheckState::Error(err.to_string());
+                self.apply_update_check_state(UpdateCheckState::Error(err.to_string()));
                 cx.notify();
                 return;
             }
@@ -285,7 +319,7 @@ impl LogAnalysisWorkspace {
                 crate::logging::log_event("UPDATE", &msg);
                 let _ = this.update(cx, |workspace, cx| {
                     workspace.status_text = msg.clone().into();
-                    workspace.update_check_state = UpdateCheckState::Error(msg);
+                    workspace.apply_update_check_state(UpdateCheckState::Error(msg));
                     cx.notify();
                 });
             }

@@ -98,15 +98,9 @@ impl Default for UpdateSettings {
 impl UpdateSettings {
     /// Returns `true` if `tag` matches `skipped_version`, normalizing an optional leading `v`/`V`.
     pub fn is_version_skipped(&self, tag: &str) -> bool {
-        let Some(skipped) = self.skipped_version.as_deref() else {
-            return false;
-        };
-        if let (Some(a), Some(b)) = (parse_semver_core(skipped), parse_semver_core(tag)) {
-            return a == b;
-        }
-        let norm_skipped = normalize_raw_tag(skipped);
-        let norm_tag = normalize_raw_tag(tag);
-        !norm_skipped.is_empty() && norm_skipped == norm_tag
+        self.skipped_version
+            .as_deref()
+            .is_some_and(|skipped| tags_match(skipped, tag))
     }
 }
 
@@ -206,6 +200,128 @@ fn normalize_raw_tag(tag: &str) -> &str {
         .strip_prefix('v')
         .or_else(|| trimmed.strip_prefix('V'))
         .unwrap_or(trimmed)
+}
+
+/// Returns `true` when two release tags refer to the same release version.
+/// Stable SemVer tags compare by `(major, minor, patch)` (ignoring leading `v`/`V` and `+build`),
+/// falling back to trimmed leading-`v`/`V`-stripped exact comparison for non-SemVer strings.
+pub fn tags_match(a: &str, b: &str) -> bool {
+    if let (Some(sa), Some(sb)) = (parse_semver_core(a), parse_semver_core(b)) {
+        return sa == sb;
+    }
+    let norm_a = normalize_raw_tag(a);
+    let norm_b = normalize_raw_tag(b);
+    !norm_a.is_empty() && norm_a == norm_b
+}
+
+/// Returns `true` when `dismissed_tag` matches `candidate_tag` under [`tags_match`] semantics.
+pub fn is_update_toast_dismissed(dismissed_tag: Option<&str>, candidate_tag: &str) -> bool {
+    dismissed_tag.is_some_and(|dismissed| tags_match(dismissed, candidate_tag))
+}
+
+/// Pure visibility decision across all three Option A update notification surfaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UpdateNotificationVisibility {
+    /// Whether the floating bottom-right update toast (`update-toast-card`) should be visible.
+    pub show_toast: bool,
+    /// Whether the compact top-toolbar update badge (`btn-toolbar-update`) should be visible.
+    pub show_toolbar_badge: bool,
+    /// Whether the status bar update pill (`btn-status-update-available`) should be visible.
+    pub show_status_pill: bool,
+}
+
+/// Evaluates whether the floating bottom-right update toast should be rendered.
+#[allow(clippy::too_many_arguments)]
+pub fn should_show_update_toast(
+    state: &UpdateCheckState,
+    settings: &UpdateSettings,
+    dismissed_toast_tag: Option<&str>,
+    is_zen_mode: bool,
+    has_blocking_modal_open: bool,
+    is_bookmark_drawer_open: bool,
+) -> bool {
+    if is_zen_mode || has_blocking_modal_open || is_bookmark_drawer_open {
+        return false;
+    }
+    match state {
+        UpdateCheckState::UpdateAvailable(info) => {
+            !settings.is_version_skipped(&info.tag_name)
+                && !is_update_toast_dismissed(dismissed_toast_tag, &info.tag_name)
+        }
+        _ => false,
+    }
+}
+
+/// Evaluates whether the compact top-toolbar update badge (`btn-toolbar-update`) should be rendered.
+pub fn should_show_toolbar_update_badge(
+    state: &UpdateCheckState,
+    settings: &UpdateSettings,
+    is_zen_mode: bool,
+) -> bool {
+    if is_zen_mode {
+        return false;
+    }
+    match state {
+        UpdateCheckState::UpdateAvailable(info) => !settings.is_version_skipped(&info.tag_name),
+        _ => false,
+    }
+}
+
+/// Evaluates whether the status bar update pill (`btn-status-update-available`) should be rendered.
+/// Note: The status bar itself is unmounted when `is_zen_mode` is `true` in `lib.rs`.
+pub fn should_show_status_update_pill(state: &UpdateCheckState, settings: &UpdateSettings) -> bool {
+    match state {
+        UpdateCheckState::UpdateAvailable(info) => !settings.is_version_skipped(&info.tag_name),
+        _ => false,
+    }
+}
+
+/// Resolves combined visibility across all three Option A update notification surfaces.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_update_notification_visibility(
+    state: &UpdateCheckState,
+    settings: &UpdateSettings,
+    dismissed_toast_tag: Option<&str>,
+    is_zen_mode: bool,
+    has_blocking_modal_open: bool,
+    is_bookmark_drawer_open: bool,
+) -> UpdateNotificationVisibility {
+    UpdateNotificationVisibility {
+        show_toast: should_show_update_toast(
+            state,
+            settings,
+            dismissed_toast_tag,
+            is_zen_mode,
+            has_blocking_modal_open,
+            is_bookmark_drawer_open,
+        ),
+        show_toolbar_badge: should_show_toolbar_update_badge(state, settings, is_zen_mode),
+        show_status_pill: !is_zen_mode && should_show_status_update_pill(state, settings),
+    }
+}
+
+/// Reconciles `dismissed_tag` across every `UpdateCheckState` transition.
+pub fn reconcile_dismissed_toast_tag(
+    dismissed_tag: &mut Option<String>,
+    new_state: &UpdateCheckState,
+    is_update_modal_open: bool,
+) {
+    match new_state {
+        UpdateCheckState::UpdateAvailable(info) => {
+            if is_update_modal_open {
+                *dismissed_tag = Some(info.tag_name.clone());
+            } else if dismissed_tag
+                .as_deref()
+                .is_some_and(|dismissed| !tags_match(dismissed, &info.tag_name))
+            {
+                *dismissed_tag = None;
+            }
+        }
+        UpdateCheckState::Checking => {}
+        UpdateCheckState::Idle | UpdateCheckState::UpToDate { .. } | UpdateCheckState::Error(_) => {
+            *dismissed_tag = None;
+        }
+    }
 }
 
 /// Formats a tag cleanly with a single lowercase `v` prefix for display.
@@ -857,15 +973,19 @@ mod tests {
     use super::super::client::apply_fallback_release_to_settings;
     use super::{
         build_conditional_etag, format_published_date, is_newer_version, is_update_check_current,
-        load_update_settings_from_path, merge_check_outcome_into_settings,
-        merge_loaded_update_settings, next_update_check_gen, parse_github_release_json,
-        parse_redirect_location_release, parse_semver_core, parse_sha256_sums, platform_asset_name,
-        resolve_check_outcome_from_304, sanitize_header_value, sanitize_release_notes,
-        save_update_settings_serialized_with, save_update_settings_to_path, should_run_auto_check,
+        is_update_toast_dismissed, load_update_settings_from_path,
+        merge_check_outcome_into_settings, merge_loaded_update_settings, next_update_check_gen,
+        parse_github_release_json, parse_redirect_location_release, parse_semver_core,
+        parse_sha256_sums, platform_asset_name, reconcile_dismissed_toast_tag,
+        resolve_check_outcome_from_304, resolve_update_notification_visibility,
+        sanitize_header_value, sanitize_release_notes, save_update_settings_serialized_with,
+        save_update_settings_to_path, should_run_auto_check, should_show_status_update_pill,
+        should_show_toolbar_update_badge, should_show_update_toast, tags_match,
         validate_github_api_redirect_url, validate_release_url, PathSaveRegistry, ReleaseInfo,
-        SemVerCore, UpdateCheckState, UpdateError, UpdateSettings, ALLOWED_RELEASE_URL_PREFIX,
-        MAX_GITHUB_RESPONSE_BYTES, MAX_RELEASE_NOTES_CHARS, MAX_RELEASE_URL_BYTES,
-        MAX_UPDATE_SETTINGS_BYTES, UPDATE_CHECK_INTERVAL_SECS, UPDATE_SETTINGS_VERSION,
+        SemVerCore, UpdateCheckState, UpdateError, UpdateNotificationVisibility, UpdateSettings,
+        ALLOWED_RELEASE_URL_PREFIX, MAX_GITHUB_RESPONSE_BYTES, MAX_RELEASE_NOTES_CHARS,
+        MAX_RELEASE_URL_BYTES, MAX_UPDATE_SETTINGS_BYTES, UPDATE_CHECK_INTERVAL_SECS,
+        UPDATE_SETTINGS_VERSION,
     };
     use tempfile::TempDir;
 
@@ -925,6 +1045,384 @@ mod tests {
 
         settings.skipped_version = None;
         assert!(!settings.is_version_skipped("v0.2.6"));
+    }
+
+    fn make_release(tag: &str) -> ReleaseInfo {
+        ReleaseInfo {
+            tag_name: tag.to_string(),
+            html_url: format!("https://github.com/hwanjongyu/LogAnalysis/releases/tag/{tag}"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_tags_match_semver_and_raw_fallback() {
+        assert!(tags_match("v0.2.8", "V0.2.8"));
+        assert!(tags_match("v0.2.8", "0.2.8"));
+        assert!(tags_match("0.2.8+build.1", "v0.2.8"));
+        assert!(!tags_match("v0.2.8", "v0.2.9"));
+
+        // Raw non-SemVer fallback
+        assert!(tags_match("v2026-nightly", "V2026-nightly"));
+        assert!(tags_match(" 2026-nightly ", "v2026-nightly"));
+        assert!(!tags_match("v2026-nightly-a", "v2026-nightly-b"));
+
+        // Empty / whitespace never match
+        assert!(!tags_match("", ""));
+        assert!(!tags_match("   ", "v"));
+        assert!(!tags_match("v", "V"));
+
+        // is_update_toast_dismissed delegates cleanly
+        assert!(is_update_toast_dismissed(Some("v0.2.8"), "0.2.8+build.2"));
+        assert!(!is_update_toast_dismissed(Some("v0.2.8"), "v0.2.9"));
+        assert!(!is_update_toast_dismissed(None, "v0.2.8"));
+    }
+
+    #[test]
+    fn test_should_show_update_toast_matrix() {
+        let rel_028 = UpdateCheckState::UpdateAvailable(make_release("v0.2.8"));
+        let rel_029 = UpdateCheckState::UpdateAvailable(make_release("v0.2.9"));
+        let default_settings = UpdateSettings::default();
+
+        // Non-available states -> hidden
+        for state in [
+            UpdateCheckState::Idle,
+            UpdateCheckState::Checking,
+            UpdateCheckState::UpToDate {
+                checked_version: "0.2.8".to_string(),
+                release: None,
+            },
+            UpdateCheckState::Error("network error".to_string()),
+        ] {
+            assert!(!should_show_update_toast(
+                &state,
+                &default_settings,
+                None,
+                false,
+                false,
+                false
+            ));
+        }
+
+        // Available, unskipped, not dismissed, unobstructed -> visible
+        assert!(should_show_update_toast(
+            &rel_028,
+            &default_settings,
+            None,
+            false,
+            false,
+            false
+        ));
+
+        // Skipped version -> hidden (case/prefix normalized)
+        let skipped_settings = UpdateSettings {
+            skipped_version: Some("0.2.8".to_string()),
+            ..Default::default()
+        };
+        assert!(!should_show_update_toast(
+            &rel_028,
+            &skipped_settings,
+            None,
+            false,
+            false,
+            false
+        ));
+        assert!(should_show_update_toast(
+            &rel_029,
+            &skipped_settings,
+            None,
+            false,
+            false,
+            false
+        ));
+
+        // Dismissed toast tag -> hidden for matching tag, visible for newer tag
+        assert!(!should_show_update_toast(
+            &rel_028,
+            &default_settings,
+            Some("V0.2.8"),
+            false,
+            false,
+            false
+        ));
+        assert!(should_show_update_toast(
+            &rel_029,
+            &default_settings,
+            Some("v0.2.8"),
+            false,
+            false,
+            false
+        ));
+
+        // Suppression flags: Zen mode, blocking modal, bookmark drawer
+        assert!(!should_show_update_toast(
+            &rel_028,
+            &default_settings,
+            None,
+            true,
+            false,
+            false
+        ));
+        assert!(!should_show_update_toast(
+            &rel_028,
+            &default_settings,
+            None,
+            false,
+            true,
+            false
+        ));
+        assert!(!should_show_update_toast(
+            &rel_028,
+            &default_settings,
+            None,
+            false,
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn test_should_show_toolbar_update_badge_and_status_pill() {
+        let rel_028 = UpdateCheckState::UpdateAvailable(make_release("v0.2.8"));
+        let default_settings = UpdateSettings::default();
+        let skipped_settings = UpdateSettings {
+            skipped_version: Some("0.2.8".to_string()),
+            ..Default::default()
+        };
+
+        // Visible when UpdateAvailable and unskipped
+        assert!(should_show_toolbar_update_badge(
+            &rel_028,
+            &default_settings,
+            false
+        ));
+        assert!(should_show_status_update_pill(&rel_028, &default_settings));
+
+        // Zen mode hides toolbar badge (status bar itself is unmounted in Zen mode)
+        assert!(!should_show_toolbar_update_badge(
+            &rel_028,
+            &default_settings,
+            true
+        ));
+
+        // Skipped version hides both
+        assert!(!should_show_toolbar_update_badge(
+            &rel_028,
+            &skipped_settings,
+            false
+        ));
+        assert!(!should_show_status_update_pill(&rel_028, &skipped_settings));
+
+        // Non-available states hide both
+        for state in [
+            UpdateCheckState::Idle,
+            UpdateCheckState::Checking,
+            UpdateCheckState::UpToDate {
+                checked_version: "0.2.8".to_string(),
+                release: None,
+            },
+            UpdateCheckState::Error("err".to_string()),
+        ] {
+            assert!(!should_show_toolbar_update_badge(
+                &state,
+                &default_settings,
+                false
+            ));
+            assert!(!should_show_status_update_pill(&state, &default_settings));
+        }
+    }
+
+    #[test]
+    fn test_resolve_update_notification_visibility_matrix() {
+        let rel_028 = UpdateCheckState::UpdateAvailable(make_release("v0.2.8"));
+        let default_settings = UpdateSettings::default();
+        let skipped_settings = UpdateSettings {
+            skipped_version: Some("v0.2.8".to_string()),
+            ..Default::default()
+        };
+
+        // Primary discovery: all three surfaces visible
+        assert_eq!(
+            resolve_update_notification_visibility(
+                &rel_028,
+                &default_settings,
+                None,
+                false,
+                false,
+                false
+            ),
+            UpdateNotificationVisibility {
+                show_toast: true,
+                show_toolbar_badge: true,
+                show_status_pill: true,
+            }
+        );
+
+        // Session dismissal: toast hides, badge and pill remain visible
+        assert_eq!(
+            resolve_update_notification_visibility(
+                &rel_028,
+                &default_settings,
+                Some("0.2.8"),
+                false,
+                false,
+                false
+            ),
+            UpdateNotificationVisibility {
+                show_toast: false,
+                show_toolbar_badge: true,
+                show_status_pill: true,
+            }
+        );
+
+        // Blocking modal or bookmark drawer: toast hides, badge and pill stay visible
+        assert_eq!(
+            resolve_update_notification_visibility(
+                &rel_028,
+                &default_settings,
+                None,
+                false,
+                true,
+                false
+            ),
+            UpdateNotificationVisibility {
+                show_toast: false,
+                show_toolbar_badge: true,
+                show_status_pill: true,
+            }
+        );
+        assert_eq!(
+            resolve_update_notification_visibility(
+                &rel_028,
+                &default_settings,
+                None,
+                false,
+                false,
+                true
+            ),
+            UpdateNotificationVisibility {
+                show_toast: false,
+                show_toolbar_badge: true,
+                show_status_pill: true,
+            }
+        );
+
+        // Zen mode: all three hidden
+        assert_eq!(
+            resolve_update_notification_visibility(
+                &rel_028,
+                &default_settings,
+                None,
+                true,
+                false,
+                false
+            ),
+            UpdateNotificationVisibility {
+                show_toast: false,
+                show_toolbar_badge: false,
+                show_status_pill: false,
+            }
+        );
+
+        // Newer skipped check: UpdateAvailable(v0.2.9) bypasses skipped_version = v0.2.8 across all 3 surfaces
+        let rel_029 = UpdateCheckState::UpdateAvailable(make_release("v0.2.9"));
+        assert_eq!(
+            resolve_update_notification_visibility(
+                &rel_029,
+                &skipped_settings,
+                None,
+                false,
+                false,
+                false
+            ),
+            UpdateNotificationVisibility {
+                show_toast: true,
+                show_toolbar_badge: true,
+                show_status_pill: true,
+            }
+        );
+
+        // Skipped version: all three hidden
+        assert_eq!(
+            resolve_update_notification_visibility(
+                &rel_028,
+                &skipped_settings,
+                None,
+                false,
+                false,
+                false
+            ),
+            UpdateNotificationVisibility {
+                show_toast: false,
+                show_toolbar_badge: false,
+                show_status_pill: false,
+            }
+        );
+    }
+
+    #[test]
+    fn test_reconcile_dismissed_toast_tag_lifecycle() {
+        let mut dismissed = Some("v0.2.8".to_string());
+
+        // Checking preserves existing dismissed tag
+        reconcile_dismissed_toast_tag(&mut dismissed, &UpdateCheckState::Checking, false);
+        assert_eq!(dismissed.as_deref(), Some("v0.2.8"));
+
+        // Matching UpdateAvailable (with normalized prefix) preserves dismissal when modal closed
+        reconcile_dismissed_toast_tag(
+            &mut dismissed,
+            &UpdateCheckState::UpdateAvailable(make_release("0.2.8")),
+            false,
+        );
+        assert_eq!(dismissed.as_deref(), Some("v0.2.8"));
+
+        // Newer UpdateAvailable clears stale dismissal when modal closed
+        reconcile_dismissed_toast_tag(
+            &mut dismissed,
+            &UpdateCheckState::UpdateAvailable(make_release("v0.2.9")),
+            false,
+        );
+        assert_eq!(dismissed, None);
+
+        // UpdateAvailable arriving while modal is open records the new tag immediately
+        reconcile_dismissed_toast_tag(
+            &mut dismissed,
+            &UpdateCheckState::UpdateAvailable(make_release("v0.2.9")),
+            true,
+        );
+        assert_eq!(dismissed.as_deref(), Some("v0.2.9"));
+
+        // Older dismissed tag is overwritten with the newer tag when modal is open during check
+        let mut older_dismissed = Some("v0.2.8".to_string());
+        reconcile_dismissed_toast_tag(
+            &mut older_dismissed,
+            &UpdateCheckState::UpdateAvailable(make_release("v0.2.9")),
+            true,
+        );
+        assert_eq!(older_dismissed.as_deref(), Some("v0.2.9"));
+
+        // UpToDate / Error / Idle clear dismissed tag
+        reconcile_dismissed_toast_tag(
+            &mut dismissed,
+            &UpdateCheckState::UpToDate {
+                checked_version: "0.2.9".to_string(),
+                release: None,
+            },
+            false,
+        );
+        assert_eq!(dismissed, None);
+
+        dismissed = Some("v0.2.9".to_string());
+        reconcile_dismissed_toast_tag(
+            &mut dismissed,
+            &UpdateCheckState::Error("timeout".to_string()),
+            false,
+        );
+        assert_eq!(dismissed, None);
+
+        dismissed = Some("v0.2.9".to_string());
+        reconcile_dismissed_toast_tag(&mut dismissed, &UpdateCheckState::Idle, false);
+        assert_eq!(dismissed, None);
     }
 
     #[test]
@@ -1224,9 +1722,16 @@ mod tests {
             skipped_version: Some("v0.2.6".to_string()),
         };
         save_update_settings_to_path(&path, &settings).unwrap();
+        let raw_json = std::fs::read_to_string(&path).unwrap();
+        assert!(raw_json.contains("\"skipped_version\": \"v0.2.6\""));
+        assert!(
+            !raw_json.contains("dismissed_update_toast_tag"),
+            "dismissed_update_toast_tag must never be serialized to update_settings.json"
+        );
         let loaded = load_update_settings_from_path(&path);
         assert!(!loaded.auto_check_updates);
         assert_eq!(loaded.last_checked_epoch_secs, Some(123_456));
+        assert_eq!(loaded.skipped_version.as_deref(), Some("v0.2.6"));
         assert_eq!(
             loaded
                 .cached_latest_release
@@ -1236,6 +1741,29 @@ mod tests {
                 .as_deref(),
             Some("Line 1\nLine 2")
         );
+
+        // Unknown session fields in JSON are ignored cleanly without breaking UpdateSettings roundtrip
+        let json_with_unknown_session_field = serde_json::json!({
+            "version": UPDATE_SETTINGS_VERSION,
+            "auto_check_updates": false,
+            "skipped_version": "v0.2.8",
+            "dismissed_update_toast_tag": "v0.2.8"
+        });
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json_with_unknown_session_field).unwrap(),
+        )
+        .unwrap();
+        let loaded_with_unknown = load_update_settings_from_path(&path);
+        assert!(!loaded_with_unknown.auto_check_updates);
+        assert_eq!(
+            loaded_with_unknown.skipped_version.as_deref(),
+            Some("v0.2.8")
+        );
+        save_update_settings_to_path(&path, &loaded_with_unknown).unwrap();
+        assert!(!std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("dismissed_update_toast_tag"));
 
         // Corrupt JSON -> default
         std::fs::write(&path, "{not valid json").unwrap();
