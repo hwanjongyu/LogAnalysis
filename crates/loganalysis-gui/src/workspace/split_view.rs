@@ -49,6 +49,7 @@ impl LogAnalysisWorkspace {
             )
             .into();
         } else {
+            self.copy_generation = self.copy_generation.wrapping_add(1);
             self.split_view.active_pane_is_secondary = false;
             self.secondary_selection.clear();
             self.secondary_last_clamped_scroll_y.set(0.0);
@@ -118,6 +119,7 @@ impl LogAnalysisWorkspace {
 
     /// Loads a log file for the secondary pane asynchronously and runs filtering
     pub fn open_secondary_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        self.copy_generation = self.copy_generation.wrapping_add(1);
         let sec_gen = self.split_view.advance_source_gen();
         self.secondary_filter_cancel_gen
             .fetch_add(1, Ordering::SeqCst);

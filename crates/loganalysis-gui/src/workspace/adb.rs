@@ -595,6 +595,18 @@ impl LogAnalysisWorkspace {
                                                             trimmed,
                                                             show_only,
                                                         );
+                                                        if workspace.selection.selected_row.is_some()
+                                                            && workspace
+                                                                .selection
+                                                                .anchor_source_idx
+                                                                .is_none()
+                                                        {
+                                                            workspace
+                                                                .selection
+                                                                .reconcile_lead_source_idx(
+                                                                    &res_mut.visible_indices,
+                                                                );
+                                                        }
                                                         workspace.filter_result_revision = workspace
                                                             .filter_result_revision
                                                             .wrapping_add(1);
@@ -628,6 +640,18 @@ impl LogAnalysisWorkspace {
                                                     trimmed,
                                                     show_only,
                                                 );
+                                                if workspace.selection.selected_row.is_some()
+                                                    && workspace
+                                                        .selection
+                                                        .anchor_source_idx
+                                                        .is_none()
+                                                {
+                                                    workspace
+                                                        .selection
+                                                        .reconcile_lead_source_idx(
+                                                            &res_mut.visible_indices,
+                                                        );
+                                                }
 
                                                 visible_count = res_mut.visible_indices.len();
                                                 let total_matched = res_mut.total_matched_lines;
@@ -959,6 +983,12 @@ impl LogAnalysisWorkspace {
                                 trim_filter_result_head_only(
                                     res_mut, src_ref, &compiled, trimmed, show_only,
                                 );
+                                if self.selection.selected_row.is_some()
+                                    && self.selection.anchor_source_idx.is_none()
+                                {
+                                    self.selection
+                                        .reconcile_lead_source_idx(&res_mut.visible_indices);
+                                }
                                 self.filter_result_revision =
                                     self.filter_result_revision.wrapping_add(1);
                                 self.reset_line_detail_scroll_if_line_changed();

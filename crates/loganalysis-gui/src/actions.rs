@@ -14,6 +14,7 @@ actions!(
         RefreshAdbDevices,
         AddFilter,
         CopySelection,
+        SelectAllLogLines,
         SaveFilters,
         SaveFiltersAs,
         LoadFilters,
@@ -58,7 +59,7 @@ actions!(
 );
 
 /// Total number of GPUI actions registered in this crate.
-pub const REGISTERED_ACTION_COUNT: usize = 51;
+pub const REGISTERED_ACTION_COUNT: usize = 52;
 
 /// Returns the canonical GPUI action names of all registered workspace actions.
 pub fn all_action_names() -> Vec<&'static str> {
@@ -114,5 +115,22 @@ pub fn all_action_names() -> Vec<&'static str> {
         gpui::Action::name(&ClearPatternHistory),
         gpui::Action::name(&CheckForUpdates),
         gpui::Action::name(&ToggleAutoUpdateCheck),
+        gpui::Action::name(&SelectAllLogLines),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{all_action_names, SelectAllLogLines, REGISTERED_ACTION_COUNT};
+    use gpui::Action;
+    use std::collections::HashSet;
+
+    #[test]
+    fn test_registered_actions_count_and_uniqueness() {
+        let names = all_action_names();
+        assert_eq!(names.len(), REGISTERED_ACTION_COUNT);
+        assert!(names.contains(&Action::name(&SelectAllLogLines)));
+        let unique: HashSet<&str> = names.iter().copied().collect();
+        assert_eq!(unique.len(), names.len(), "Duplicate action names found");
+    }
 }

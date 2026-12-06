@@ -94,6 +94,8 @@ define_default_keybindings!(
     ("shift-f3", FindPrev),
     ("ctrl-c", CopySelection),
     ("cmd-c", CopySelection),
+    ("ctrl-a", SelectAllLogLines),
+    ("cmd-a", SelectAllLogLines),
     ("ctrl-shift-f", AddFilter),
     ("cmd-shift-f", AddFilter),
     ("ctrl-s", SaveFilters),
@@ -470,11 +472,21 @@ impl Render for LogAnalysisWorkspace {
             .on_action(cx.listener(|this, _: &CloseFind, _window, cx| {
                 this.close_search_bar(cx);
             }))
-            .on_action(cx.listener(|this, _: &CopySelection, _window, cx| {
-                if this.has_blocking_modal_open() {
+            .on_action(cx.listener(|this, _: &CopySelection, window, cx| {
+                if this.has_blocking_modal_open() || this.has_any_text_input_focus(window, cx) {
                     return;
                 }
                 this.copy_selection(cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectAllLogLines, window, cx| {
+                if this.has_blocking_modal_open()
+                    || this.bookmarks.is_drawer_open
+                    || this.input_focus != InputFocusTarget::None
+                    || this.has_any_text_input_focus(window, cx)
+                {
+                    return;
+                }
+                this.select_all_log_lines(cx);
             }))
             .on_action(cx.listener(|this, _: &AddFilter, window, cx| {
                 if this.has_blocking_modal_open() {
@@ -1104,6 +1116,7 @@ mod tests {
             ("cmd-h", Action::name(&ToggleFilteredOnly)),
             ("cmd-f", Action::name(&Find)),
             ("cmd-c", Action::name(&CopySelection)),
+            ("cmd-a", Action::name(&SelectAllLogLines)),
             ("cmd-shift-f", Action::name(&AddFilter)),
             ("cmd-s", Action::name(&SaveFilters)),
             ("cmd-shift-s", Action::name(&SaveFiltersAs)),

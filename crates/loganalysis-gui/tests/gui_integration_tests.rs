@@ -1275,7 +1275,7 @@ fn test_milestone4_collapsible_timeline_and_zen_focus_mode() {
     use gpui::Action;
     use loganalysis_core::fuzzy_match;
     use loganalysis_gui::actions::{
-        all_action_names, CheckForUpdates, CloseFind, JumpToLatest, ResetZoom,
+        all_action_names, CheckForUpdates, CloseFind, JumpToLatest, ResetZoom, SelectAllLogLines,
         ToggleAutoUpdateCheck, ToggleLineDetail, ToggleZenMode, REGISTERED_ACTION_COUNT,
     };
     use loganalysis_gui::components::timeline_sparkline::should_render_timeline_ribbon;
@@ -1288,9 +1288,9 @@ fn test_milestone4_collapsible_timeline_and_zen_focus_mode() {
         workspace_shows_status_bar, LogAnalysisWorkspace,
     };
 
-    // 1. Verification of compiled registered action contracts (51 actions including JumpToLatest)
+    // 1. Verification of compiled registered action contracts (52 actions including SelectAllLogLines)
     let action_names = all_action_names();
-    assert_eq!(REGISTERED_ACTION_COUNT, 51);
+    assert_eq!(REGISTERED_ACTION_COUNT, 52);
     assert_eq!(action_names.len(), REGISTERED_ACTION_COUNT);
     let unique_actions: HashSet<&str> = action_names.iter().copied().collect();
     assert_eq!(unique_actions.len(), REGISTERED_ACTION_COUNT);
@@ -1301,6 +1301,7 @@ fn test_milestone4_collapsible_timeline_and_zen_focus_mode() {
     assert!(action_names.contains(&Action::name(&CheckForUpdates)));
     assert!(action_names.contains(&Action::name(&ToggleAutoUpdateCheck)));
     assert!(action_names.contains(&Action::name(&JumpToLatest)));
+    assert!(action_names.contains(&Action::name(&SelectAllLogLines)));
 
     // 2. Verification of workspace default state contracts & toggle/reset method existence
     let defaults = std::hint::black_box(WORKSPACE_DEFAULTS);

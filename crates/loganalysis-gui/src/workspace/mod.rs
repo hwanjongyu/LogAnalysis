@@ -97,6 +97,7 @@ pub struct LogAnalysisWorkspace {
     pub(crate) primary_source_truncated: bool,
     pub(crate) secondary_source_truncated: bool,
     pub(crate) primary_source_gen: u64,
+    pub(crate) copy_generation: u64,
     pub(crate) filter_result: Option<Arc<FilterResult>>,
     pub(crate) filter_result_revision: u64,
     pub(crate) last_analytics_snapshot: Option<(u64, bool)>,
@@ -538,6 +539,7 @@ impl LogAnalysisWorkspace {
             primary_source_truncated: false,
             secondary_source_truncated: false,
             primary_source_gen: 0,
+            copy_generation: 0,
             filter_result: None,
             filter_result_revision: 0,
             last_analytics_snapshot: None,
@@ -1077,8 +1079,8 @@ impl LogAnalysisWorkspace {
         if self.handle_suggestion_key("escape", false, cx) {
             return true;
         }
-        let has_selection = self.selection.selected_row.is_some()
-            || (self.split_view.is_split_view && self.secondary_selection.selected_row.is_some());
+        let has_selection = !self.selection.is_empty()
+            || (self.split_view.is_split_view && !self.secondary_selection.is_empty());
         match determine_escape_action(
             self.is_overflow_menu_open,
             self.adb.is_device_selector_open,
@@ -1327,73 +1329,90 @@ impl LogAnalysisWorkspace {
                     let no_nav_mods = !event.keystroke.modifiers.control
                         && !event.keystroke.modifiers.platform
                         && !event.keystroke.modifiers.alt;
-                    if key == "up" && no_nav_mods {
-                        if is_sec {
-                            if let Some(res) = &self.split_view.secondary_filter_result {
-                                let total_rows = res.visible_indices.len();
-                                if total_rows > 0 {
-                                    let cur_row =
-                                        self.secondary_selection.selected_row.unwrap_or(0);
-                                    let new_row = cur_row.saturating_sub(1);
-                                    if let Some(&src_idx) = res.visible_indices.get(new_row) {
-                                        self.select_secondary_log_row(new_row, src_idx, cx);
-                                        self.secondary_scroll_handle
-                                            .scroll_to_item_strict(new_row, ScrollStrategy::Center);
-                                    }
-                                }
-                            }
-                        } else if let Some(res) = &self.filter_result {
-                            let total_rows = res.visible_indices.len();
-                            if total_rows > 0 {
-                                let cur_row = self.selection.selected_row.unwrap_or(0);
-                                let new_row = cur_row.saturating_sub(1);
-                                if let Some(&src_idx) = res.visible_indices.get(new_row) {
+                    let shift = event.keystroke.modifiers.shift;
+                    if (key == "up" || key == "down") && no_nav_mods {
+                        let direction_down = key == "down";
+                        let (total_rows, sel_row, range_anchor, anchor_is_selected) = if is_sec {
+                            let total = self
+                                .split_view
+                                .secondary_filter_result
+                                .as_ref()
+                                .map_or(0, |r| r.visible_indices.len());
+                            let anchor_sel = self
+                                .secondary_selection
+                                .range_anchor_row
+                                .is_some_and(|r| self.secondary_selection.is_row_selected(r));
+                            (
+                                total,
+                                self.secondary_selection.selected_row,
+                                self.secondary_selection.range_anchor_row,
+                                anchor_sel,
+                            )
+                        } else {
+                            let total = self
+                                .filter_result
+                                .as_ref()
+                                .map_or(0, |r| r.visible_indices.len());
+                            let anchor_sel = self
+                                .selection
+                                .range_anchor_row
+                                .is_some_and(|r| self.selection.is_row_selected(r));
+                            (
+                                total,
+                                self.selection.selected_row,
+                                self.selection.range_anchor_row,
+                                anchor_sel,
+                            )
+                        };
+
+                        if let Some((anchor_row, new_row)) = compute_keyboard_step_target(
+                            sel_row,
+                            range_anchor,
+                            anchor_is_selected,
+                            total_rows,
+                            direction_down,
+                        ) {
+                            let src_idx_opt = if is_sec {
+                                self.split_view
+                                    .secondary_filter_result
+                                    .as_ref()
+                                    .and_then(|r| r.visible_indices.get(new_row).copied())
+                            } else {
+                                self.filter_result
+                                    .as_ref()
+                                    .and_then(|r| r.visible_indices.get(new_row).copied())
+                            };
+                            if let Some(src_idx) = src_idx_opt {
+                                if shift {
+                                    self.extend_selection_range(
+                                        is_sec, anchor_row, new_row, src_idx, cx,
+                                    );
+                                } else if is_sec {
+                                    self.select_secondary_log_row(new_row, src_idx, cx);
+                                } else {
                                     self.select_log_row(new_row, src_idx, cx);
-                                    self.scroll_handle
-                                        .scroll_to_item_strict(new_row, ScrollStrategy::Center);
                                 }
-                            }
-                        }
-                    } else if key == "down" && no_nav_mods {
-                        if is_sec {
-                            if let Some(res) = &self.split_view.secondary_filter_result {
-                                let total_rows = res.visible_indices.len();
-                                if total_rows > 0 {
-                                    let cur_row = self
-                                        .secondary_selection
-                                        .selected_row
-                                        .map(|r| r + 1)
-                                        .unwrap_or(0);
-                                    let new_row = cur_row.min(total_rows.saturating_sub(1));
-                                    if let Some(&src_idx) = res.visible_indices.get(new_row) {
-                                        self.select_secondary_log_row(new_row, src_idx, cx);
-                                        self.secondary_scroll_handle
-                                            .scroll_to_item_strict(new_row, ScrollStrategy::Center);
-                                    }
-                                }
-                            }
-                        } else if let Some(res) = &self.filter_result {
-                            let total_rows = res.visible_indices.len();
-                            if total_rows > 0 {
-                                let cur_row =
-                                    self.selection.selected_row.map(|r| r + 1).unwrap_or(0);
-                                let new_row = cur_row.min(total_rows.saturating_sub(1));
-                                if let Some(&src_idx) = res.visible_indices.get(new_row) {
-                                    self.select_log_row(new_row, src_idx, cx);
-                                    if should_snap_auto_scroll_on_down_row(
+
+                                if !is_sec
+                                    && direction_down
+                                    && should_snap_auto_scroll_on_down_key(
                                         self.adb.is_streaming,
+                                        shift,
                                         new_row,
                                         total_rows,
-                                    ) {
-                                        self.adb.auto_scroll = true;
-                                        self.adb.clear_unseen_live_lines();
-                                        self.scroll_handle
-                                            .scroll_to_item_strict(new_row, ScrollStrategy::Bottom);
-                                        cx.notify();
-                                    } else {
-                                        self.scroll_handle
-                                            .scroll_to_item_strict(new_row, ScrollStrategy::Center);
-                                    }
+                                    )
+                                {
+                                    self.adb.auto_scroll = true;
+                                    self.adb.clear_unseen_live_lines();
+                                    self.scroll_handle
+                                        .scroll_to_item_strict(new_row, ScrollStrategy::Bottom);
+                                    cx.notify();
+                                } else if is_sec {
+                                    self.secondary_scroll_handle
+                                        .scroll_to_item_strict(new_row, ScrollStrategy::Center);
+                                } else {
+                                    self.scroll_handle
+                                        .scroll_to_item_strict(new_row, ScrollStrategy::Center);
                                 }
                             }
                         }
@@ -1446,23 +1465,61 @@ impl LogAnalysisWorkspace {
 
     /// Refreshes the status line text based on current selection or system state
     pub fn refresh_status_line(&mut self, cx: &mut Context<Self>) {
-        if let Some(source_idx) = self.selection.anchor_source_idx {
-            if let Some(src) = self.log_source.clone() {
-                if self.handle_truncated_source_if_detected(&src, false, cx) {
+        let resolved = selection::resolve_active_selection_pane(
+            self.split_view.is_split_view,
+            self.split_view.active_pane_is_secondary,
+            &self.selection,
+            self.filter_result.as_deref(),
+            (!self.primary_source_truncated)
+                .then_some(self.log_source.as_deref())
+                .flatten(),
+            &self.secondary_selection,
+            self.split_view.secondary_filter_result.as_deref(),
+            (!self.secondary_source_truncated)
+                .then_some(self.split_view.secondary_log_source.as_deref())
+                .flatten(),
+        )
+        .map(|(is_secondary_pane, sel, _res, _src)| {
+            (
+                is_secondary_pane,
+                sel.anchor_source_idx,
+                sel.selected_row,
+                sel.selected_count(),
+            )
+        });
+
+        if let Some((is_secondary_pane, anchor_source_idx, selected_row, selected_count)) = resolved
+        {
+            let (src_opt, filter_res_opt) = if is_secondary_pane {
+                (
+                    self.split_view.secondary_log_source.clone(),
+                    self.split_view.secondary_filter_result.clone(),
+                )
+            } else {
+                (self.log_source.clone(), self.filter_result.clone())
+            };
+            if let Some(src) = src_opt {
+                if self.handle_truncated_source_if_detected(&src, is_secondary_pane, cx) {
                     return;
                 }
-                let compiled = self.ensure_cached_stream_filters();
-                if src.get_raw_line(source_idx).is_some() {
-                    self.status_text = resolve_status_line_for_selection(
-                        source_idx,
-                        self.selection.selected_row,
-                        &src,
-                        self.filter_result.as_deref(),
-                        &compiled,
-                    )
-                    .into();
-                    cx.notify();
-                    return;
+                if let Some(source_idx) = anchor_source_idx {
+                    let compiled = self.ensure_cached_stream_filters();
+                    if src.get_raw_line(source_idx).is_some() {
+                        let mut base = resolve_status_line_for_selection(
+                            source_idx,
+                            selected_row,
+                            &src,
+                            filter_res_opt.as_deref(),
+                            &compiled,
+                        );
+                        if self.split_view.is_split_view && is_secondary_pane {
+                            base = format!("Pane B • {base}");
+                        }
+                        self.status_text =
+                            format_multi_select_status_line(base, selected_count).into();
+                        cx.notify();
+                        return;
+                    }
                 }
             }
         }
@@ -1931,8 +1988,9 @@ impl LogAnalysisWorkspace {
     pub fn get_buffer_memory_display(&self) -> (String, &'static str) {
         format_source_memory_display(self.log_source.as_deref())
     }
-    /// Clears derived analytics, selection, bookmarks, facets, and cancels in-flight background work when switching primary log sources.
+    /// Clears derived analytics, selection, bookmarks, facet scan flag, and cancels in-flight background work when switching primary log sources.
     pub(crate) fn reset_derived_log_state(&mut self) {
+        self.copy_generation = self.copy_generation.wrapping_add(1);
         reset_derived_controllers_and_tokens(
             &self.filter_cancel_gen,
             &self.analytics_cancel_gen,
@@ -2071,6 +2129,44 @@ pub fn format_source_memory_display(source: Option<&ActiveLogSource>) -> (String
     }
 }
 
+/// Computes `(anchor_row, new_lead_row)` for `Up`/`Down` or `Shift+Up`/`Shift+Down`
+/// keyboard steps, clamping out-of-bounds indices to `total_rows - 1`.
+pub(crate) fn compute_keyboard_step_target(
+    selected_row: Option<usize>,
+    range_anchor_row: Option<usize>,
+    anchor_is_selected: bool,
+    total_rows: usize,
+    direction_down: bool,
+) -> Option<(usize, usize)> {
+    if total_rows == 0 {
+        return None;
+    }
+    let max_row = total_rows - 1;
+    let anchor = range_anchor_row
+        .filter(|_| anchor_is_selected)
+        .or(selected_row)
+        .unwrap_or(0)
+        .min(max_row);
+    let new_lead = if direction_down {
+        selected_row
+            .map(|r| r.saturating_add(1))
+            .unwrap_or(0)
+            .min(max_row)
+    } else {
+        selected_row.unwrap_or(0).min(max_row).saturating_sub(1)
+    };
+    Some((anchor, new_lead))
+}
+
+/// Appends `" | N lines selected"` to the status line when `selected_count > 1`.
+pub(crate) fn format_multi_select_status_line(base: String, selected_count: usize) -> String {
+    if selected_count > 1 {
+        format!("{base} | {selected_count} lines selected")
+    } else {
+        base
+    }
+}
+
 /// Returns `true` when pressing `Down` to `new_row` in a primary streaming pane reaches
 /// the latest visible row and should snap auto-scroll back on.
 pub(crate) fn should_snap_auto_scroll_on_down_row(
@@ -2079,6 +2175,16 @@ pub(crate) fn should_snap_auto_scroll_on_down_row(
     total_rows: usize,
 ) -> bool {
     is_streaming && total_rows > 0 && new_row.saturating_add(1) >= total_rows
+}
+
+/// Returns `true` when pressing `Down` (without `Shift`) should snap primary ADB auto-scroll back on.
+pub(crate) fn should_snap_auto_scroll_on_down_key(
+    is_streaming: bool,
+    shift: bool,
+    target_row: usize,
+    total_rows: usize,
+) -> bool {
+    !shift && should_snap_auto_scroll_on_down_row(is_streaming, target_row, total_rows)
 }
 
 /// Computes `(target_top_idx, max_top_idx)` for a vertical scrollbar mouse Y position,
@@ -2149,13 +2255,19 @@ pub(crate) fn preserve_selection_anchor_only(
     selection: &mut SelectionModel,
     filter_result: Option<&FilterResult>,
 ) -> Option<usize> {
-    let anchor = selection.anchor_source_idx?;
+    let Some(anchor) = selection.anchor_source_idx else {
+        selection.clear();
+        return None;
+    };
     let Some(res) = filter_result else {
         selection.clear();
         return None;
     };
     if let Some(new_row) = find_nearest_anchor_row(&res.visible_indices, anchor) {
         selection.selected_row = Some(new_row);
+        selection.range_anchor_row = Some(new_row);
+        selection.selected_ranges.clear();
+        selection.selected_ranges.push((new_row, new_row));
         Some(new_row)
     } else {
         selection.clear();
@@ -2889,5 +3001,116 @@ mod tests {
 
             assert_eq!(resolve_last_flat_match(&src, 400, &compiled), None);
         }
+    }
+
+    #[test]
+    fn test_compute_keyboard_step_target() {
+        use super::compute_keyboard_step_target;
+
+        // Empty list
+        assert_eq!(
+            compute_keyboard_step_target(None, None, false, 0, true),
+            None
+        );
+        assert_eq!(
+            compute_keyboard_step_target(Some(0), Some(0), true, 0, false),
+            None
+        );
+
+        // Initialization when None
+        assert_eq!(
+            compute_keyboard_step_target(None, None, false, 10, true),
+            Some((0, 0))
+        );
+        assert_eq!(
+            compute_keyboard_step_target(None, None, false, 10, false),
+            Some((0, 0))
+        );
+
+        // Anchor preservation on Shift+Up / Shift+Down
+        assert_eq!(
+            compute_keyboard_step_target(Some(5), Some(2), true, 10, true),
+            Some((2, 6))
+        );
+        assert_eq!(
+            compute_keyboard_step_target(Some(5), Some(2), true, 10, false),
+            Some((2, 4))
+        );
+
+        // Fallback to selected_row when anchor_is_selected == false
+        assert_eq!(
+            compute_keyboard_step_target(Some(5), Some(2), false, 10, true),
+            Some((5, 6))
+        );
+
+        // Clamping at 0 and total_rows - 1, including out-of-bounds selected_row/anchor
+        assert_eq!(
+            compute_keyboard_step_target(Some(0), Some(3), true, 10, false),
+            Some((3, 0))
+        );
+        assert_eq!(
+            compute_keyboard_step_target(Some(9), Some(3), true, 10, true),
+            Some((3, 9))
+        );
+        assert_eq!(
+            compute_keyboard_step_target(Some(50), Some(40), true, 10, false),
+            Some((9, 8))
+        );
+        assert_eq!(
+            compute_keyboard_step_target(Some(50), Some(40), true, 10, true),
+            Some((9, 9))
+        );
+    }
+
+    #[test]
+    fn test_preserve_selection_anchor_only_collapses_multiselect() {
+        use super::preserve_selection_anchor_only;
+        use crate::selection::SelectionModel;
+        use loganalysis_core::FilterResult;
+
+        let res = FilterResult {
+            visible_indices: vec![10, 20, 30, 40],
+            ..Default::default()
+        };
+
+        // Multi-select collapses to [(new_row, new_row)] and resets range_anchor_row
+        let mut sel = SelectionModel::new();
+        sel.select_range(0, 3, 25);
+        assert_eq!(sel.selected_count(), 4);
+        let mapped = preserve_selection_anchor_only(&mut sel, Some(&res));
+        assert_eq!(mapped, Some(2));
+        assert_eq!(sel.selected_row, Some(2));
+        assert_eq!(sel.range_anchor_row, Some(2));
+        assert_eq!(sel.selected_ranges, vec![(2, 2)]);
+        assert_eq!(sel.selected_count(), 1);
+
+        // Clears completely when anchor_source_idx == None
+        let mut no_anchor = SelectionModel {
+            selected_row: Some(1),
+            anchor_source_idx: None,
+            range_anchor_row: Some(0),
+            selected_ranges: vec![(0, 2)],
+        };
+        assert_eq!(
+            preserve_selection_anchor_only(&mut no_anchor, Some(&res)),
+            None
+        );
+        assert!(no_anchor.is_empty());
+        assert_eq!(no_anchor.range_anchor_row, None);
+        assert!(no_anchor.selected_ranges.is_empty());
+
+        // Clears completely when filter_result is None
+        assert_eq!(preserve_selection_anchor_only(&mut sel, None), None);
+        assert!(sel.is_empty());
+    }
+
+    #[test]
+    fn test_should_snap_auto_scroll_only_without_shift() {
+        use super::should_snap_auto_scroll_on_down_key;
+
+        assert!(should_snap_auto_scroll_on_down_key(true, false, 9, 10));
+        assert!(!should_snap_auto_scroll_on_down_key(true, true, 9, 10));
+        assert!(!should_snap_auto_scroll_on_down_key(true, false, 8, 10));
+        assert!(!should_snap_auto_scroll_on_down_key(false, false, 9, 10));
     }
 }

@@ -197,6 +197,43 @@ pub fn render_jump_to_live_pill(
     )
 }
 
+/// Formats the floating selection action bar badge label for single or multi-line selections.
+pub fn format_selection_badge_label(
+    is_split_view: bool,
+    is_secondary_pane: bool,
+    source_idx: usize,
+    selected_count: usize,
+) -> String {
+    let prefix = if is_split_view && is_secondary_pane {
+        "Pane B • "
+    } else {
+        ""
+    };
+    if selected_count <= 1 {
+        format!("{prefix}Line {}", source_idx + 1)
+    } else {
+        format!("{prefix}{selected_count} lines")
+    }
+}
+
+/// Formats the floating selection action bar Copy button label.
+pub fn format_copy_button_label(selected_count: usize) -> String {
+    if selected_count <= 1 {
+        "📋 Copy".to_string()
+    } else {
+        format!("📋 Copy ({selected_count})")
+    }
+}
+
+/// Formats the floating selection action bar Copy button tooltip text.
+pub fn format_copy_button_tooltip(selected_count: usize) -> String {
+    if selected_count <= 1 {
+        "Copy selected log line to clipboard".to_string()
+    } else {
+        format!("Copy {selected_count} selected log lines to clipboard")
+    }
+}
+
 /// Renders the contextual floating selection mini-bar when a log row is selected
 pub fn render_selection_action_bar(
     workspace: &LogAnalysisWorkspace,
@@ -211,10 +248,28 @@ pub fn render_selection_action_bar(
         workspace.split_view.is_split_view,
     );
 
-    let line_label = if workspace.split_view.is_split_view && active_sel.is_secondary_pane {
-        format!("Pane B • Line {}", active_sel.source_idx + 1)
+    let selected_count = if active_sel.is_secondary_pane {
+        workspace.secondary_selection.selected_count()
     } else {
-        format!("Line {}", active_sel.source_idx + 1)
+        workspace.selection.selected_count()
+    }
+    .max(1);
+
+    let line_label = format_selection_badge_label(
+        workspace.split_view.is_split_view,
+        active_sel.is_secondary_pane,
+        active_sel.source_idx,
+        selected_count,
+    );
+    let detail_tooltip = if selected_count > 1 {
+        "Toggle wrapped Line Detail inspector (active line)"
+    } else {
+        "Toggle wrapped Line Detail inspector"
+    };
+    let filter_tooltip = if selected_count > 1 {
+        "Create instant filter rule from active selected line"
+    } else {
+        "Create instant filter rule from current selection"
     };
 
     Some(
@@ -271,11 +326,7 @@ pub fn render_selection_action_bar(
                     .cursor_pointer()
                     .text_size(px(11.0))
                     .font_weight(FontWeight::MEDIUM)
-                    .tooltip(render_tooltip(
-                        "Toggle wrapped Line Detail inspector",
-                        Some("Ctrl+Shift+D"),
-                        theme,
-                    ))
+                    .tooltip(render_tooltip(detail_tooltip, Some("Ctrl+Shift+D"), theme))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.toggle_line_detail(cx);
                     }))
@@ -298,14 +349,14 @@ pub fn render_selection_action_bar(
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text_primary)
                     .tooltip(render_tooltip(
-                        "Copy selected log line to clipboard",
+                        format_copy_button_tooltip(selected_count),
                         Some("Ctrl+C"),
                         theme,
                     ))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.copy_selection(cx);
                     }))
-                    .child("📋 Copy"),
+                    .child(format_copy_button_label(selected_count)),
             )
             // Button: [+🔍 Filter Sel]
             .child(
@@ -323,11 +374,7 @@ pub fn render_selection_action_bar(
                     .text_size(px(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.accent)
-                    .tooltip(render_tooltip(
-                        "Create instant filter rule from current selection",
-                        None,
-                        theme,
-                    ))
+                    .tooltip(render_tooltip(filter_tooltip, None, theme))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.add_quick_filter_from_selection(false, cx);
                     }))
@@ -1061,10 +1108,10 @@ fn render_log_list(
         let source_is_truncated =
             is_latched_truncated || source.is_some_and(|s| s.is_truncated_on_disk());
 
-        let selected = if is_primary {
-            ws.and_then(|w| w.selection.selected_row)
+        let sel_model = if is_primary {
+            ws.map(|w| &w.selection)
         } else {
-            ws.and_then(|w| w.secondary_selection.selected_row)
+            ws.map(|w| &w.secondary_selection)
         };
 
         let search_matcher = ws.and_then(|w| w.search_ctrl.cached_matcher.clone());
@@ -1113,7 +1160,8 @@ fn render_log_list(
                     (row_theme.bg_dark, None)
                 };
 
-                let is_selected = selected == Some(idx);
+                let is_selected = sel_model.is_some_and(|s| s.is_row_selected(idx));
+                let is_lead = sel_model.is_some_and(|s| s.selected_row == Some(idx));
                 let has_custom_bg = style_opt.is_some_and(|s| s.bg_hex.is_some());
                 let final_bg = if is_selected {
                     row_theme.selection_bg
@@ -1149,8 +1197,10 @@ fn render_log_list(
                     })
                     .border_l_2()
                     .border_r_1()
-                    .border_color(if is_selected {
+                    .border_color(if is_lead {
                         theme.accent
+                    } else if is_selected {
+                        theme.border_highlight
                     } else if is_bookmarked {
                         rgb(0x3b82f6)
                     } else {
@@ -1209,13 +1259,14 @@ fn render_log_list(
                     .cursor_pointer()
                     .on_click(move |event: &ClickEvent, _window, cx| {
                         if let Some(real_idx) = real_idx {
+                            let mods = event.modifiers();
                             let _ = entity_handle.update(cx, |this, cx| {
-                                if is_primary {
-                                    this.select_log_row(idx, real_idx, cx);
-                                } else {
-                                    this.select_secondary_log_row(idx, real_idx, cx);
-                                }
-                                if event.standard_click() && event.click_count() == 2 {
+                                this.handle_log_row_click(is_primary, idx, real_idx, mods, cx);
+                                if event.standard_click()
+                                    && event.click_count() == 2
+                                    && !mods.shift
+                                    && !mods.secondary()
+                                {
                                     this.open_line_detail(cx);
                                 }
                             });
@@ -1860,6 +1911,40 @@ mod tests {
         assert_eq!(
             calculate_selection_bar_top_with_split(true, false, true),
             px(52.0 + SPLIT_PANE_HEADER_OFFSET_PX)
+        );
+    }
+
+    #[test]
+    fn test_selection_bar_formatters() {
+        use super::{
+            format_copy_button_label, format_copy_button_tooltip, format_selection_badge_label,
+        };
+
+        assert_eq!(format_selection_badge_label(false, false, 9, 1), "Line 10");
+        assert_eq!(format_selection_badge_label(true, false, 9, 1), "Line 10");
+        assert_eq!(
+            format_selection_badge_label(true, true, 9, 1),
+            "Pane B • Line 10"
+        );
+        assert_eq!(
+            format_selection_badge_label(false, false, 9, 42),
+            "42 lines"
+        );
+        assert_eq!(
+            format_selection_badge_label(true, true, 9, 42),
+            "Pane B • 42 lines"
+        );
+
+        assert_eq!(format_copy_button_label(1), "📋 Copy");
+        assert_eq!(format_copy_button_label(42), "📋 Copy (42)");
+
+        assert_eq!(
+            format_copy_button_tooltip(1),
+            "Copy selected log line to clipboard"
+        );
+        assert_eq!(
+            format_copy_button_tooltip(42),
+            "Copy 42 selected log lines to clipboard"
         );
     }
 }

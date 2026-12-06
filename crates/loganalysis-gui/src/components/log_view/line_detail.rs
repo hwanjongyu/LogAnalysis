@@ -200,6 +200,13 @@ pub(super) fn render_line_detail_panel(
 ) -> impl IntoElement {
     let theme = workspace.theme;
     let active_opt = workspace.resolve_active_selected_line();
+    let selected_count = active_opt.as_ref().map_or(0, |active| {
+        if active.is_secondary_pane {
+            workspace.secondary_selection.selected_count()
+        } else {
+            workspace.selection.selected_count()
+        }
+    });
 
     let formatted_opt = active_opt.as_ref().map(|active| {
         if let Some((cached_key, cached_val)) = &workspace.cached_line_detail {
@@ -397,11 +404,11 @@ pub(super) fn render_line_detail_panel(
                             .text_color(theme.text_primary)
                             .tooltip(render_tooltip(
                                 "Copy full raw line to clipboard",
-                                Some("Ctrl+C"),
+                                (selected_count <= 1).then_some("Ctrl+C"),
                                 theme,
                             ))
                             .on_click(cx.listener(|this, _, _window, cx| {
-                                this.copy_selection(cx);
+                                this.copy_active_single_line(cx);
                             }))
                             .child("📋 Copy"),
                     )

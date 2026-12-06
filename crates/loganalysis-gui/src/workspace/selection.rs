@@ -5,6 +5,217 @@ use super::LogAnalysisWorkspace;
 use crate::selection::SelectionModel;
 use crate::types::InputFocusTarget;
 
+/// Maximum UTF-8 payload written to the system clipboard in a single Copy operation (16 MiB).
+pub const MAX_CLIPBOARD_COPY_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum number of visible log lines concatenated in a single Copy operation.
+pub const MAX_CLIPBOARD_COPY_LINES: usize = 100_000;
+
+/// Reason a multi-line clipboard copy stopped before copying every selected row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CopyCapReason {
+    Lines { limit: usize },
+    Bytes { limit: usize },
+}
+
+/// Collected clipboard payload and copy summary metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollectedClipboardText {
+    pub text: String,
+    pub copied_line_count: usize,
+    pub total_selected_count: usize,
+    pub cap_reason: Option<CopyCapReason>,
+}
+
+/// Outcome of collecting selected log lines for clipboard export.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CopyCollectionOutcome {
+    EmptySelection,
+    SingleBlankLine,
+    Collected(CollectedClipboardText),
+}
+
+/// Gathers selected log lines in ascending visible order, stripping `\r`/`\n` and enforcing safety caps.
+pub(crate) fn collect_selected_lines_text(
+    sel: &SelectionModel,
+    filter_result: Option<&FilterResult>,
+    log_source: Option<&ActiveLogSource>,
+) -> CopyCollectionOutcome {
+    if sel.is_empty() {
+        return CopyCollectionOutcome::EmptySelection;
+    }
+    let Some(res) = filter_result else {
+        return CopyCollectionOutcome::EmptySelection;
+    };
+    let Some(src) = log_source else {
+        return CopyCollectionOutcome::EmptySelection;
+    };
+    if src.is_truncated_on_disk() {
+        return CopyCollectionOutcome::EmptySelection;
+    }
+
+    let total_selected_count = sel.selected_count();
+    let mut buf = String::new();
+    let mut copied_line_count = 0usize;
+    let mut cap_reason: Option<CopyCapReason> = None;
+
+    for row_idx in sel.iter_selected_rows() {
+        let Some(&source_idx) = res.visible_indices.get(row_idx) else {
+            continue;
+        };
+        if copied_line_count >= MAX_CLIPBOARD_COPY_LINES {
+            cap_reason = Some(CopyCapReason::Lines {
+                limit: MAX_CLIPBOARD_COPY_LINES,
+            });
+            break;
+        }
+        let Some(arc_line) = src.get_line_arc(source_idx) else {
+            continue;
+        };
+        let trimmed = arc_line.trim_end_matches(['\r', '\n']);
+        if copied_line_count == 0 && trimmed.len() > MAX_CLIPBOARD_COPY_BYTES {
+            let cut = trimmed.floor_char_boundary(MAX_CLIPBOARD_COPY_BYTES);
+            buf.push_str(&trimmed[..cut]);
+            copied_line_count = 1;
+            cap_reason = Some(CopyCapReason::Bytes {
+                limit: MAX_CLIPBOARD_COPY_BYTES,
+            });
+            break;
+        } else if copied_line_count > 0
+            && buf.len().saturating_add(1).saturating_add(trimmed.len()) > MAX_CLIPBOARD_COPY_BYTES
+        {
+            cap_reason = Some(CopyCapReason::Bytes {
+                limit: MAX_CLIPBOARD_COPY_BYTES,
+            });
+            break;
+        }
+        if copied_line_count > 0 {
+            buf.push('\n');
+        }
+        buf.push_str(trimmed);
+        copied_line_count += 1;
+    }
+
+    if copied_line_count == 0 {
+        return CopyCollectionOutcome::EmptySelection;
+    }
+    if copied_line_count == 1 && buf.is_empty() {
+        return CopyCollectionOutcome::SingleBlankLine;
+    }
+    CopyCollectionOutcome::Collected(CollectedClipboardText {
+        text: buf,
+        copied_line_count,
+        total_selected_count,
+        cap_reason,
+    })
+}
+
+/// Formats status bar feedback after writing collected log text to the clipboard.
+pub(crate) fn format_copied_status_message(collected: &CollectedClipboardText) -> String {
+    match collected.cap_reason {
+        None if collected.copied_line_count == 1 => "✓ Copied line to clipboard".to_string(),
+        None => format!(
+            "✓ Copied {} lines to clipboard",
+            collected.copied_line_count
+        ),
+        Some(CopyCapReason::Lines { limit }) => format!(
+            "✓ Copied {} of {} lines to clipboard (capped at {} lines)",
+            collected.copied_line_count, collected.total_selected_count, limit
+        ),
+        Some(CopyCapReason::Bytes { limit }) => {
+            if collected.total_selected_count <= 1 {
+                format!(
+                    "✓ Copied truncated line to clipboard (capped at {} MiB)",
+                    limit / (1024 * 1024),
+                )
+            } else {
+                format!(
+                    "✓ Copied {} of {} lines to clipboard (capped at {} MiB)",
+                    collected.copied_line_count,
+                    collected.total_selected_count,
+                    limit / (1024 * 1024),
+                )
+            }
+        }
+    }
+}
+
+fn try_selection_pane<'a>(
+    is_secondary: bool,
+    sel: &'a SelectionModel,
+    filter_result: Option<&'a FilterResult>,
+    log_source: Option<&'a ActiveLogSource>,
+) -> Option<(
+    bool,
+    &'a SelectionModel,
+    &'a FilterResult,
+    &'a ActiveLogSource,
+)> {
+    if sel.is_empty() {
+        return None;
+    }
+    let res = filter_result?;
+    let src = log_source?;
+    if src.is_truncated_on_disk() {
+        return None;
+    }
+    Some((is_secondary, sel, res, src))
+}
+
+/// Resolves the active non-empty, non-truncated selection pane across Primary and Secondary split panes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_active_selection_pane<'a>(
+    is_split_view: bool,
+    active_pane_is_secondary: bool,
+    primary_selection: &'a SelectionModel,
+    primary_filter_result: Option<&'a FilterResult>,
+    primary_log_source: Option<&'a ActiveLogSource>,
+    secondary_selection: &'a SelectionModel,
+    secondary_filter_result: Option<&'a FilterResult>,
+    secondary_log_source: Option<&'a ActiveLogSource>,
+) -> Option<(
+    bool,
+    &'a SelectionModel,
+    &'a FilterResult,
+    &'a ActiveLogSource,
+)> {
+    if is_split_view && active_pane_is_secondary {
+        try_selection_pane(
+            true,
+            secondary_selection,
+            secondary_filter_result,
+            secondary_log_source,
+        )
+        .or_else(|| {
+            try_selection_pane(
+                false,
+                primary_selection,
+                primary_filter_result,
+                primary_log_source,
+            )
+        })
+    } else {
+        try_selection_pane(
+            false,
+            primary_selection,
+            primary_filter_result,
+            primary_log_source,
+        )
+        .or_else(|| {
+            if is_split_view {
+                try_selection_pane(
+                    true,
+                    secondary_selection,
+                    secondary_filter_result,
+                    secondary_log_source,
+                )
+            } else {
+                None
+            }
+        })
+    }
+}
+
 /// Snapshot of the currently selected log line across either the primary or secondary split pane.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveSelectedLine {
@@ -145,6 +356,137 @@ impl LogAnalysisWorkspace {
         )
     }
 
+    /// Handles a mouse row click with modifier-aware plain/toggle/range/additive-range selection.
+    pub fn handle_log_row_click(
+        &mut self,
+        is_primary: bool,
+        visible_idx: usize,
+        source_idx: usize,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        if is_primary {
+            self.pause_adb_auto_scroll_for_inspection();
+            self.split_view.active_pane_is_secondary = false;
+        } else {
+            self.split_view.active_pane_is_secondary = true;
+        }
+        self.input_focus = InputFocusTarget::None;
+
+        let secondary = modifiers.secondary();
+        let shift = modifiers.shift;
+
+        {
+            let (sel, filter_res) = if is_primary {
+                (&mut self.selection, self.filter_result.as_deref())
+            } else {
+                (
+                    &mut self.secondary_selection,
+                    self.split_view.secondary_filter_result.as_deref(),
+                )
+            };
+
+            if secondary && shift {
+                if let Some(anchor) = sel.range_anchor_row.or(sel.selected_row) {
+                    sel.add_range(anchor, visible_idx, source_idx);
+                } else {
+                    sel.select(visible_idx, source_idx);
+                }
+            } else if secondary {
+                let visible = filter_res
+                    .map(|r| r.visible_indices.as_slice())
+                    .unwrap_or(&[]);
+                sel.toggle_row(visible_idx, visible);
+            } else if shift {
+                if let Some(anchor) = sel.range_anchor_row.or(sel.selected_row) {
+                    sel.select_range(anchor, visible_idx, source_idx);
+                } else {
+                    sel.select(visible_idx, source_idx);
+                }
+            } else {
+                sel.select(visible_idx, source_idx);
+            }
+        }
+
+        if self.split_view.is_split_view && self.split_view.is_scroll_synced {
+            let lead_source_idx = if is_primary {
+                self.selection.anchor_source_idx
+            } else {
+                self.secondary_selection.anchor_source_idx
+            };
+            if let Some(lead_src) = lead_source_idx {
+                if is_primary {
+                    self.sync_scroll_to_secondary(lead_src, cx);
+                } else {
+                    self.sync_scroll_to_primary(lead_src, cx);
+                }
+            }
+        }
+
+        self.reset_line_detail_scroll_if_line_changed();
+        self.refresh_status_line(cx);
+    }
+
+    /// Extends selection to `[anchor_row..=target_row]` for `Shift+Up` / `Shift+Down` keyboard navigation.
+    pub fn extend_selection_range(
+        &mut self,
+        is_secondary: bool,
+        anchor_row: usize,
+        target_row: usize,
+        target_source_idx: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_secondary {
+            self.pause_adb_auto_scroll_for_inspection();
+            self.selection
+                .select_range(anchor_row, target_row, target_source_idx);
+            self.split_view.active_pane_is_secondary = false;
+        } else {
+            self.secondary_selection
+                .select_range(anchor_row, target_row, target_source_idx);
+            self.split_view.active_pane_is_secondary = true;
+        }
+        self.input_focus = InputFocusTarget::None;
+
+        if self.split_view.is_split_view && self.split_view.is_scroll_synced {
+            if !is_secondary {
+                self.sync_scroll_to_secondary(target_source_idx, cx);
+            } else {
+                self.sync_scroll_to_primary(target_source_idx, cx);
+            }
+        }
+
+        self.reset_line_detail_scroll_if_line_changed();
+        self.refresh_status_line(cx);
+    }
+
+    /// Selects all visible log lines in the active pane (`Ctrl+A` / `Cmd+A`) without scrolling.
+    pub fn select_all_log_lines(&mut self, cx: &mut Context<Self>) {
+        let is_sec = self.split_view.is_split_view && self.split_view.active_pane_is_secondary;
+        let has_rows = if is_sec {
+            let Some(res) = self.split_view.secondary_filter_result.as_deref() else {
+                return;
+            };
+            let has_rows = !res.visible_indices.is_empty();
+            self.secondary_selection.select_all(&res.visible_indices);
+            has_rows
+        } else {
+            let Some(res) = self.filter_result.as_deref() else {
+                return;
+            };
+            let has_rows = !res.visible_indices.is_empty();
+            self.selection.select_all(&res.visible_indices);
+            has_rows
+        };
+
+        if !is_sec && has_rows {
+            self.pause_adb_auto_scroll_for_inspection();
+        }
+        self.reset_line_detail_scroll_if_line_changed();
+        self.refresh_status_line(cx);
+        cx.notify();
+    }
+
     /// Selects a log row and updates status line attribution
     pub fn select_log_row(
         &mut self,
@@ -180,8 +522,44 @@ impl LogAnalysisWorkspace {
         self.refresh_status_line(cx);
     }
 
-    /// Copies selected log row to clipboard (Ctrl+C)
-    pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+    /// Applies a completed clipboard collection outcome and schedules a generation-guarded status refresh.
+    fn finish_copy_outcome(
+        &mut self,
+        outcome: CopyCollectionOutcome,
+        copy_gen: u64,
+        cx: &mut Context<Self>,
+    ) {
+        match outcome {
+            CopyCollectionOutcome::EmptySelection => {
+                self.status_text = "No log line selected to copy".into();
+                cx.notify();
+            }
+            CopyCollectionOutcome::SingleBlankLine => {}
+            CopyCollectionOutcome::Collected(collected) => {
+                let status = format_copied_status_message(&collected);
+                cx.write_to_clipboard(ClipboardItem::new_string(collected.text));
+                self.status_text = status.into();
+                cx.notify();
+
+                cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                    let bg_executor = cx.background_executor().clone();
+                    let mut async_cx = cx.clone();
+                    async move {
+                        bg_executor.timer(std::time::Duration::from_secs(2)).await;
+                        let _ = this.update(&mut async_cx, |workspace, cx| {
+                            if workspace.copy_generation == copy_gen {
+                                workspace.refresh_status_line(cx);
+                            }
+                        });
+                    }
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// Copies only the active inspected lead line (used by the Line Detail inspector Copy button).
+    pub fn copy_active_single_line(&mut self, cx: &mut Context<Self>) {
         if self.abort_if_active_pane_truncated(cx) {
             return;
         }
@@ -191,25 +569,121 @@ impl LogAnalysisWorkspace {
             return;
         };
 
-        let text_to_copy = active.line_text.to_string();
-
-        if !text_to_copy.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text_to_copy));
-            self.status_text = "✓ Copied line to clipboard".into();
-            cx.notify();
-
-            cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-                let bg_executor = cx.background_executor().clone();
-                let mut async_cx = cx.clone();
-                async move {
-                    bg_executor.timer(std::time::Duration::from_secs(2)).await;
-                    let _ = this.update(&mut async_cx, |workspace, cx| {
-                        workspace.refresh_status_line(cx);
-                    });
-                }
+        let copy_gen = {
+            self.copy_generation = self.copy_generation.wrapping_add(1);
+            self.copy_generation
+        };
+        let raw = active.line_text.as_ref();
+        let outcome = if raw.is_empty() {
+            CopyCollectionOutcome::SingleBlankLine
+        } else if raw.len() > MAX_CLIPBOARD_COPY_BYTES {
+            let cut = raw.floor_char_boundary(MAX_CLIPBOARD_COPY_BYTES);
+            CopyCollectionOutcome::Collected(CollectedClipboardText {
+                text: raw[..cut].to_string(),
+                copied_line_count: 1,
+                total_selected_count: 1,
+                cap_reason: Some(CopyCapReason::Bytes {
+                    limit: MAX_CLIPBOARD_COPY_BYTES,
+                }),
             })
-            .detach();
+        } else {
+            CopyCollectionOutcome::Collected(CollectedClipboardText {
+                text: raw.to_string(),
+                copied_line_count: 1,
+                total_selected_count: 1,
+                cap_reason: None,
+            })
+        };
+        self.finish_copy_outcome(outcome, copy_gen, cx);
+    }
+
+    /// Copies selected log row(s) to clipboard (Ctrl+C / Cmd+C)
+    pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if self.abort_if_active_pane_truncated(cx) {
+            return;
         }
+        let Some((copied_is_secondary, sel, res, src)) = resolve_active_selection_pane(
+            self.split_view.is_split_view,
+            self.split_view.active_pane_is_secondary,
+            &self.selection,
+            self.filter_result.as_deref(),
+            (!self.primary_source_truncated)
+                .then_some(self.log_source.as_deref())
+                .flatten(),
+            &self.secondary_selection,
+            self.split_view.secondary_filter_result.as_deref(),
+            (!self.secondary_source_truncated)
+                .then_some(self.split_view.secondary_log_source.as_deref())
+                .flatten(),
+        ) else {
+            self.status_text = "No log line selected to copy".into();
+            cx.notify();
+            return;
+        };
+
+        let selected_total = sel.selected_count();
+        if selected_total <= 1 {
+            let outcome = collect_selected_lines_text(sel, Some(res), Some(src));
+            let copy_gen = {
+                self.copy_generation = self.copy_generation.wrapping_add(1);
+                self.copy_generation
+            };
+            self.finish_copy_outcome(outcome, copy_gen, cx);
+            return;
+        }
+
+        let sel_snapshot = sel.clone();
+        let (res_snapshot, src_snapshot) = if copied_is_secondary {
+            (
+                self.split_view.secondary_filter_result.clone(),
+                self.split_view.secondary_log_source.clone(),
+            )
+        } else {
+            (self.filter_result.clone(), self.log_source.clone())
+        };
+
+        let copy_gen = {
+            self.copy_generation = self.copy_generation.wrapping_add(1);
+            self.copy_generation
+        };
+        if selected_total > 10_000 {
+            self.status_text = format!("Copying {} lines...", selected_total).into();
+            cx.notify();
+        }
+
+        cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let bg_executor = cx.background_executor().clone();
+            let mut async_cx = cx.clone();
+            async move {
+                let res_for_bg = res_snapshot.clone();
+                let src_for_bg = src_snapshot.clone();
+                let outcome = bg_executor
+                    .spawn(async move {
+                        collect_selected_lines_text(
+                            &sel_snapshot,
+                            res_for_bg.as_deref(),
+                            src_for_bg.as_deref(),
+                        )
+                    })
+                    .await;
+                let _ = this.update(&mut async_cx, |workspace, cx| {
+                    if workspace.copy_generation != copy_gen {
+                        return;
+                    }
+                    if let Some(src_ref) = src_snapshot.as_deref() {
+                        if workspace.handle_truncated_source_if_detected(
+                            src_ref,
+                            copied_is_secondary,
+                            cx,
+                        ) {
+                            return;
+                        }
+                    }
+                    workspace.finish_copy_outcome(outcome, copy_gen, cx);
+                });
+            }
+        })
+        .detach();
     }
 
     /// Adds current selected line as an Include or Exclude filter
@@ -285,6 +759,7 @@ impl LogAnalysisWorkspace {
 
     /// Clears the active log row selection and refreshes status line
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.copy_generation = self.copy_generation.wrapping_add(1);
         self.selection.clear();
         self.secondary_selection.clear();
         self.reset_line_detail_scroll_if_line_changed();
@@ -865,5 +1340,333 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    #[test]
+    fn test_collect_selected_lines_text_order_crlf_and_blank_lines() {
+        use super::{
+            collect_selected_lines_text, format_copied_status_message, CopyCollectionOutcome,
+        };
+
+        let mut stream = StreamLogBuffer::new(100, 10);
+        stream.append_chunk(vec![
+            "line0\r\n".to_string(),
+            "line1\n".to_string(),
+            "\r\n".to_string(),
+            "line3\n".to_string(),
+        ]);
+        let src = ActiveLogSource::Stream(stream);
+        let res = FilterResult {
+            visible_indices: vec![0, 1, 2, 3],
+            ..Default::default()
+        };
+
+        // Select out of order: 3, 0, 2 -> emitted in ascending order 0, 2, 3 with blank line preserved
+        let mut sel = SelectionModel::new();
+        sel.toggle_row(3, &res.visible_indices);
+        sel.toggle_row(0, &res.visible_indices);
+        sel.toggle_row(2, &res.visible_indices);
+
+        let outcome = collect_selected_lines_text(&sel, Some(&res), Some(&src));
+        match outcome {
+            CopyCollectionOutcome::Collected(collected) => {
+                assert_eq!(collected.text, "line0\n\nline3");
+                assert_eq!(collected.copied_line_count, 3);
+                assert_eq!(collected.total_selected_count, 3);
+                assert_eq!(collected.cap_reason, None);
+                assert_eq!(
+                    format_copied_status_message(&collected),
+                    "✓ Copied 3 lines to clipboard"
+                );
+            }
+            other => panic!("Expected Collected, got {other:?}"),
+        }
+
+        // Single blank line selected -> SingleBlankLine
+        let mut blank_sel = SelectionModel::new();
+        blank_sel.select(2, 2);
+        assert_eq!(
+            collect_selected_lines_text(&blank_sel, Some(&res), Some(&src)),
+            CopyCollectionOutcome::SingleBlankLine
+        );
+
+        // Single non-blank line -> Collected with singular status feedback
+        let mut single_sel = SelectionModel::new();
+        single_sel.select(0, 0);
+        match collect_selected_lines_text(&single_sel, Some(&res), Some(&src)) {
+            CopyCollectionOutcome::Collected(collected) => {
+                assert_eq!(collected.text, "line0");
+                assert_eq!(collected.copied_line_count, 1);
+                assert_eq!(collected.total_selected_count, 1);
+                assert_eq!(collected.cap_reason, None);
+                assert_eq!(
+                    format_copied_status_message(&collected),
+                    "✓ Copied line to clipboard"
+                );
+            }
+            other => panic!("Expected Collected, got {other:?}"),
+        }
+
+        // Empty selection -> EmptySelection
+        let empty_sel = SelectionModel::new();
+        assert_eq!(
+            collect_selected_lines_text(&empty_sel, Some(&res), Some(&src)),
+            CopyCollectionOutcome::EmptySelection
+        );
+    }
+
+    #[test]
+    fn test_collect_selected_lines_text_truncation_guard() {
+        use super::{collect_selected_lines_text, CopyCollectionOutcome};
+        use loganalysis_core::{FileLogBuffer, LogSource};
+
+        let tmp = write_multipage_mmap_log("CopyTrunc", 500, 0);
+        let src = ActiveLogSource::File(FileLogBuffer::open_mmap(tmp.path()).expect("open_mmap"));
+        let res = FilterResult {
+            visible_indices: (0..src.line_count()).collect(),
+            ..Default::default()
+        };
+        let mut sel = SelectionModel::new();
+        sel.select_range(10, 20, 20);
+
+        #[cfg(unix)]
+        {
+            tmp.as_file().set_len(0).expect("truncate tmp");
+            tmp.as_file().sync_all().expect("sync tmp");
+            assert!(src.is_truncated_on_disk());
+            assert_eq!(
+                collect_selected_lines_text(&sel, Some(&res), Some(&src)),
+                CopyCollectionOutcome::EmptySelection
+            );
+        }
+    }
+
+    #[test]
+    fn test_collect_selected_lines_text_caps() {
+        use super::{
+            collect_selected_lines_text, format_copied_status_message, CopyCapReason,
+            CopyCollectionOutcome, MAX_CLIPBOARD_COPY_BYTES, MAX_CLIPBOARD_COPY_LINES,
+        };
+
+        // 1. Line cap: 150,000 selected lines -> capped at 100,000 lines
+        let mut stream = StreamLogBuffer::new(200_000, 1000);
+        stream.append_chunk(vec!["x\n".to_string()]);
+        let src = ActiveLogSource::Stream(stream);
+        let res = FilterResult {
+            visible_indices: vec![0; 150_000],
+            ..Default::default()
+        };
+        let mut sel = SelectionModel::new();
+        sel.select_all(&res.visible_indices);
+        assert_eq!(sel.selected_count(), 150_000);
+
+        match collect_selected_lines_text(&sel, Some(&res), Some(&src)) {
+            CopyCollectionOutcome::Collected(collected) => {
+                assert_eq!(collected.copied_line_count, MAX_CLIPBOARD_COPY_LINES);
+                assert_eq!(collected.total_selected_count, 150_000);
+                assert_eq!(
+                    collected.cap_reason,
+                    Some(CopyCapReason::Lines {
+                        limit: MAX_CLIPBOARD_COPY_LINES
+                    })
+                );
+                assert_eq!(
+                    format_copied_status_message(&collected),
+                    "✓ Copied 100000 of 150000 lines to clipboard (capped at 100000 lines)"
+                );
+            }
+            other => panic!("Expected Collected with line cap, got {other:?}"),
+        }
+
+        // 2. Byte cap with multiple lines (stops after 1 line when 2nd exceeds 16 MiB)
+        let big_line = "a".repeat(10 * 1024 * 1024);
+        let mut big_stream = StreamLogBuffer::new(10, 2);
+        big_stream.append_chunk(vec![big_line.clone(), big_line]);
+        let big_src = ActiveLogSource::Stream(big_stream);
+        let big_res = FilterResult {
+            visible_indices: vec![0, 1],
+            ..Default::default()
+        };
+        let mut big_sel = SelectionModel::new();
+        big_sel.select_range(0, 1, 1);
+
+        match collect_selected_lines_text(&big_sel, Some(&big_res), Some(&big_src)) {
+            CopyCollectionOutcome::Collected(collected) => {
+                assert!(collected.text.len() <= MAX_CLIPBOARD_COPY_BYTES);
+                assert_eq!(collected.copied_line_count, 1);
+                assert_eq!(collected.total_selected_count, 2);
+                assert_eq!(
+                    collected.cap_reason,
+                    Some(CopyCapReason::Bytes {
+                        limit: MAX_CLIPBOARD_COPY_BYTES
+                    })
+                );
+                assert_eq!(
+                    format_copied_status_message(&collected),
+                    "✓ Copied 1 of 2 lines to clipboard (capped at 16 MiB)"
+                );
+            }
+            other => panic!("Expected Collected with byte cap, got {other:?}"),
+        }
+
+        // 2b. Byte cap with multiple lines (3 x 6 MiB stops after 2 lines <= 16 MiB)
+        let mid_line = "b".repeat(6 * 1024 * 1024);
+        let mut mid_stream = StreamLogBuffer::new(10, 3);
+        mid_stream.append_chunk(vec![mid_line.clone(), mid_line.clone(), mid_line]);
+        let mid_src = ActiveLogSource::Stream(mid_stream);
+        let mid_res = FilterResult {
+            visible_indices: vec![0, 1, 2],
+            ..Default::default()
+        };
+        let mut mid_sel = SelectionModel::new();
+        mid_sel.select_range(0, 2, 2);
+
+        match collect_selected_lines_text(&mid_sel, Some(&mid_res), Some(&mid_src)) {
+            CopyCollectionOutcome::Collected(collected) => {
+                assert!(collected.text.len() <= MAX_CLIPBOARD_COPY_BYTES);
+                assert_eq!(collected.copied_line_count, 2);
+                assert_eq!(collected.total_selected_count, 3);
+                assert_eq!(
+                    collected.cap_reason,
+                    Some(CopyCapReason::Bytes {
+                        limit: MAX_CLIPBOARD_COPY_BYTES
+                    })
+                );
+                assert_eq!(
+                    format_copied_status_message(&collected),
+                    "✓ Copied 2 of 3 lines to clipboard (capped at 16 MiB)"
+                );
+            }
+            other => panic!("Expected Collected with multi-line byte cap, got {other:?}"),
+        }
+
+        // 3. Single line > 16 MiB with multi-byte UTF-8 boundary
+        let mut utf8_stream = StreamLogBuffer::new(10, 2);
+        // Repeat 3-byte char '한' such that 16 MiB falls inside a multi-byte character
+        let repeat_count = MAX_CLIPBOARD_COPY_BYTES / 3 + 10;
+        let single_huge = "a".to_string() + &"한".repeat(repeat_count);
+        utf8_stream.append_chunk(vec![single_huge]);
+        let utf8_src = ActiveLogSource::Stream(utf8_stream);
+        let utf8_res = FilterResult {
+            visible_indices: vec![0],
+            ..Default::default()
+        };
+        let mut single_sel = SelectionModel::new();
+        single_sel.select(0, 0);
+
+        match collect_selected_lines_text(&single_sel, Some(&utf8_res), Some(&utf8_src)) {
+            CopyCollectionOutcome::Collected(collected) => {
+                assert!(collected.text.len() <= MAX_CLIPBOARD_COPY_BYTES);
+                assert!(std::str::from_utf8(collected.text.as_bytes()).is_ok());
+                assert_eq!(collected.copied_line_count, 1);
+                assert_eq!(collected.total_selected_count, 1);
+                assert_eq!(
+                    collected.cap_reason,
+                    Some(CopyCapReason::Bytes {
+                        limit: MAX_CLIPBOARD_COPY_BYTES
+                    })
+                );
+                assert_eq!(
+                    format_copied_status_message(&collected),
+                    "✓ Copied truncated line to clipboard (capped at 16 MiB)"
+                );
+            }
+            other => panic!("Expected Collected with single-line byte cap, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_resolve_active_selection_pane_split_view() {
+        use super::resolve_active_selection_pane;
+
+        let mut pri_stream = StreamLogBuffer::new(10, 2);
+        pri_stream.append_chunk(vec!["pri\n".to_string()]);
+        let pri_src = ActiveLogSource::Stream(pri_stream);
+        let pri_res = FilterResult {
+            visible_indices: vec![0],
+            ..Default::default()
+        };
+
+        let mut sec_stream = StreamLogBuffer::new(10, 2);
+        sec_stream.append_chunk(vec!["sec\n".to_string()]);
+        let sec_src = ActiveLogSource::Stream(sec_stream);
+        let sec_res = FilterResult {
+            visible_indices: vec![0],
+            ..Default::default()
+        };
+
+        let mut pri_sel = SelectionModel::new();
+        let mut sec_sel = SelectionModel::new();
+        sec_sel.select(0, 0);
+
+        // Split view OFF ignores secondary selection even when active_pane_is_secondary == true
+        assert!(resolve_active_selection_pane(
+            false,
+            true,
+            &pri_sel,
+            Some(&pri_res),
+            Some(&pri_src),
+            &sec_sel,
+            Some(&sec_res),
+            Some(&sec_src),
+        )
+        .is_none());
+
+        // Split view ON, primary empty -> falls back to secondary
+        let (is_sec, _, _, _) = resolve_active_selection_pane(
+            true,
+            false,
+            &pri_sel,
+            Some(&pri_res),
+            Some(&pri_src),
+            &sec_sel,
+            Some(&sec_res),
+            Some(&sec_src),
+        )
+        .expect("fallback to secondary");
+        assert!(is_sec);
+
+        // Both non-empty: active_pane_is_secondary selects secondary vs primary
+        pri_sel.select(0, 0);
+        let (is_sec, _, _, _) = resolve_active_selection_pane(
+            true,
+            true,
+            &pri_sel,
+            Some(&pri_res),
+            Some(&pri_src),
+            &sec_sel,
+            Some(&sec_res),
+            Some(&sec_src),
+        )
+        .expect("secondary active");
+        assert!(is_sec);
+
+        let (is_sec, _, _, _) = resolve_active_selection_pane(
+            true,
+            false,
+            &pri_sel,
+            Some(&pri_res),
+            Some(&pri_src),
+            &sec_sel,
+            Some(&sec_res),
+            Some(&sec_src),
+        )
+        .expect("primary active");
+        assert!(!is_sec);
+
+        // Secondary empty with active_pane_is_secondary == true -> falls back to primary
+        sec_sel.clear();
+        let (is_sec, _, _, _) = resolve_active_selection_pane(
+            true,
+            true,
+            &pri_sel,
+            Some(&pri_res),
+            Some(&pri_src),
+            &sec_sel,
+            Some(&sec_res),
+            Some(&sec_src),
+        )
+        .expect("fallback to primary");
+        assert!(!is_sec);
     }
 }
