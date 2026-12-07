@@ -67,10 +67,10 @@
 
 ### `[INV-05]` CLI Flags, Multi-File Launch & Version Identity
 - Executing `loganalysis --help` or `-h` outputs CLI usage and exits cleanly (`0`).
-- Executing `loganalysis --version`, `-V`, or `-v` in a terminal must immediately output `LogAnalysis 0.2.7` (or `CARGO_PKG_VERSION`) to stdout and terminate cleanly (exit code `0`) without initializing the GPU window or GUI runtime.
+- Executing `loganalysis --version`, `-V`, or `-v` in a terminal must immediately output `LogAnalysis 0.2.8` (or `CARGO_PKG_VERSION`) to stdout and terminate cleanly (exit code `0`) without initializing the GPU window or GUI runtime.
 - Unrecognized leading `-...` flags exit with status code `2` (`CliAction::UnknownFlag` in `cli.rs` / `lib.rs`).
 - Positional path arguments (including arguments after `--`) open directly via `open_file` when 1 path is provided, or merge chronologically via `open_merged_files` when 2+ paths are provided.
-- Consistent version badges (`v0.2.7`) are displayed in the status bar (`components/status_bar.rs`) and onboarding view (`components/log_view/` — `onboarding.rs`).
+- Consistent version badges (`v0.2.8`) are displayed in the status bar (`components/status_bar.rs`) and onboarding view (`components/log_view/` — `onboarding.rs`).
 
 ---
 

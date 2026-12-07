@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.2.8] - 2026-12-06
+
+### Added
+- **Cross-Platform Multi-Line Log Selection & Bounded Async Clipboard Copy (`ea2e2a6`, `0019e0e`)**: Replaced single-row selection with an interval-backed `SelectionModel` supporting `Shift+Click` range extension, `Ctrl/Cmd+Click` disjoint toggles, and `Ctrl/Cmd+A` select-all (`O(1)` range update, `O(log K)` lookup), plus bounded async clipboard copy (`100,000`-line and `16 MiB` UTF-8 safe caps) using `copy_generation` invalidation and capped source-index snapshots (`[INV-20]`).
+- **Non-Blocking Update Toast & Top Toolbar Update Badge (`0d513ec`)**: Surfaced available GitHub releases via a floating bottom-right `#update-toast-card` (with session-only dismiss vs. persisted `skipped_version`) and a persistent `#btn-toolbar-update` badge alongside the status bar pill, with WCAG AA contrast in Dark/Light themes and strict non-modal focus/Escape isolation (`[INV-17]`, `[INV-18]`).
+
+### Changed
+- **Workspace Controller Extractions & `EscapeContext` (`28f5abe`, `a08247e`, `2a3fece`)**: Extracted six headless controllers (`LineDetailController`, `CommandPaletteController`, `FilterDockController`, `UpdaterController`, `ViewportScrollController`, `FilterController`) with read-only `*State` snapshots in `types.rs` and `EscapeContext` in `workspace/mod.rs`, reducing `LogAnalysisWorkspace` field sprawl while keeping GPUI runtime handles on the workspace.
+- **Inline Unit Test Modularization (`a08247e`, `2a3fece`)**: Split nine large inline `#[cfg(test)]` suites (`workspace/updater/model.rs`, `workspace/selection.rs`, `workspace/filters.rs`, `components/text_input.rs`, `modals/filter_edit_modal.rs`, `workspace/mod.rs`, `workspace/adb.rs`, `components/log_view/scroll_math.rs`, `logging.rs`) into sibling `*_tests.rs` files via `#[path = "..."]`, preserving module paths and visibility.
+- **Documentation & Screenshots Refresh (`b117111`, `03dbfcf`, `28f5abe`, `a08247e`, `2a3fece`)**: Refreshed Light Theme `README.md` screenshots and synchronized `docs/INVARIANTS.md` (`[INV-02-A]`, `[INV-17]`, `[INV-18]`, `[INV-20]`) and `README.md` (`605/605` tests).
+
+### Fixed
+- **Modal Z-Order, Escape Priority & Key-Layer Alignment (`2a882f2`)**: Aligned DOM overlay paint order in `lib.rs` with `determine_escape_action` and `resolve_modal_key_layer` so blocking modals (including `CommandPalette`) always render and dismiss above the non-blocking `BookmarkDrawer`, verified by an exhaustive 64-case parity test.
+- **Multi-Line Selection & Windows CI Hardening (`0019e0e`)**: Enforced `SelectionModel` Invariant 5 on ring-buffer trims, decoupled status bar and bookmark row resolution from sticky `anchor_source_idx`, avoided retaining `Arc<FilterResult>` clones on background copy threads, and resolved Windows Clippy unused-item warnings.
+
+---
+
 ## [0.2.7] - 2026-12-01
 
 ### Added
