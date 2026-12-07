@@ -158,7 +158,7 @@ pub fn render_activity_bar(
                 icon: "🔍",
                 tooltip_title: "Toggle Filter Dock",
                 shortcut: Some("Ctrl+J"),
-                is_active: workspace.is_filter_dock_visible,
+                is_active: workspace.filter_dock.is_visible,
                 badge_count: if active_filter_count > 0 {
                     Some(active_filter_count)
                 } else {
@@ -179,9 +179,9 @@ pub fn render_activity_bar(
                 icon: "🏷️",
                 tooltip_title: "Toggle Forensic Facets Bar",
                 shortcut: Some("Alt+F"),
-                is_active: workspace.is_facets_visible,
-                badge_count: if !workspace.facet_tags.is_empty() {
-                    Some(workspace.facet_tags.len())
+                is_active: workspace.filter_dock.is_facets_visible,
+                badge_count: if !workspace.filter_dock.facet_tags.is_empty() {
+                    Some(workspace.filter_dock.facet_tags.len())
                 } else {
                     None
                 },
@@ -291,7 +291,7 @@ pub fn render_activity_bar(
                 icon: "⌨️",
                 tooltip_title: "Command Palette & Shortcuts",
                 shortcut: Some("Ctrl+P"),
-                is_active: workspace.is_command_palette_open,
+                is_active: workspace.command_palette.is_open,
                 badge_count: None,
                 has_status_dot: None,
             },
@@ -299,7 +299,7 @@ pub fn render_activity_bar(
             cx,
             |this, window, cx| {
                 this.toggle_command_palette(cx);
-                if this.is_command_palette_open {
+                if this.command_palette.is_open {
                     window.focus(&this.palette_input.read(cx).focus_handle);
                 }
             },

@@ -128,6 +128,59 @@ pub struct BookmarkDrawerState {
     pub note_editing_source_idx: Option<usize>,
 }
 
+/// Sub-state for collapsible Line Detail inspector panel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineDetailState {
+    pub is_line_detail_open: bool,
+    pub line_detail_height: f32,
+    pub is_resizing_line_detail: bool,
+    pub is_line_detail_json_pretty: bool,
+    pub line_detail_inspected_key: Option<(bool, usize)>,
+}
+
+impl Default for LineDetailState {
+    fn default() -> Self {
+        crate::controllers::LineDetailController::new().state()
+    }
+}
+
+/// Sub-state for Command Palette modal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CommandPaletteState {
+    pub is_command_palette_open: bool,
+    pub palette_selected_index: usize,
+}
+
+/// Sub-state for Filter Dock layout, resize, and Forensic Facets.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilterDockState {
+    pub is_filter_dock_visible: bool,
+    pub filter_panel_position: FilterPanelPosition,
+    pub filter_dock_width: f32,
+    pub filter_dock_height: f32,
+    pub is_resizing_filter_dock: bool,
+    pub is_facets_visible: bool,
+    pub facet_tag_count: usize,
+    pub has_auto_sampled_facets: bool,
+}
+
+impl Default for FilterDockState {
+    fn default() -> Self {
+        crate::controllers::FilterDockController::new().state()
+    }
+}
+
+/// Sub-state for Stage 1 Auto-Updater checks, modal, and toast dismissal.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdaterState {
+    pub settings_loaded: bool,
+    pub auto_check_updates: bool,
+    pub skipped_version: Option<String>,
+    pub check_state: crate::workspace::updater::UpdateCheckState,
+    pub is_update_modal_open: bool,
+    pub dismissed_update_toast_tag: Option<String>,
+}
+
 /// Drag payload transferred while reordering filter rules inside the Filter Dock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DraggedFilterRule {

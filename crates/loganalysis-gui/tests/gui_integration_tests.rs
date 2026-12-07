@@ -858,33 +858,22 @@ fn test_overflow_menu_state_and_escape_priority() {
     use gpui::px;
     use loganalysis_gui::components::log_view::calculate_selection_bar_top;
     use loganalysis_gui::selection::SelectionModel;
-    use loganalysis_gui::workspace::{determine_escape_action, EscapeAction};
+    use loganalysis_gui::workspace::{determine_escape_action, EscapeAction, EscapeContext};
 
     let mut overflow_open = false;
     let mut device_open = false;
-    let filter_modal_open = false;
-    let note_modal_open = false;
-    let tab_rename_modal_open = false;
-    let update_modal_open = false;
-    let drawer_open = false;
-    let palette_open = false;
     let mut line_detail_open = false;
     let mut selection = SelectionModel::new();
 
     // 1. Initial state: nothing open, no selection -> Escape action is None
     assert_eq!(
-        determine_escape_action(
-            overflow_open,
-            device_open,
-            filter_modal_open,
-            note_modal_open,
-            tab_rename_modal_open,
-            update_modal_open,
-            drawer_open,
-            palette_open,
-            line_detail_open,
-            selection.selected_row.is_some()
-        ),
+        determine_escape_action(EscapeContext {
+            is_overflow_menu_open: overflow_open,
+            is_device_selector_open: device_open,
+            is_line_detail_open: line_detail_open,
+            has_selection: selection.selected_row.is_some(),
+            ..Default::default()
+        }),
         EscapeAction::None
     );
 
@@ -913,163 +902,113 @@ fn test_overflow_menu_state_and_escape_priority() {
 
     // Priority 1: Overflow menu takes precedence over all other open items
     assert_eq!(
-        determine_escape_action(
-            true,
-            true,
-            true,
-            true,
-            true,
-            true,
-            true,
-            true,
-            true,
-            selection.selected_row.is_some()
-        ),
+        determine_escape_action(EscapeContext {
+            is_overflow_menu_open: true,
+            is_device_selector_open: true,
+            is_filter_modal_open: true,
+            is_note_modal_open: true,
+            is_tab_rename_modal_open: true,
+            is_update_modal_open: true,
+            is_bookmark_drawer_open: true,
+            is_command_palette_open: true,
+            is_line_detail_open: true,
+            has_selection: selection.selected_row.is_some(),
+        }),
         EscapeAction::CloseOverflowMenu
     );
 
     // Priority 2: Device selector takes precedence over modals and selection
     assert_eq!(
-        determine_escape_action(
-            false,
-            true,
-            true,
-            true,
-            true,
-            true,
-            true,
-            true,
-            true,
-            selection.selected_row.is_some()
-        ),
+        determine_escape_action(EscapeContext {
+            is_device_selector_open: true,
+            is_filter_modal_open: true,
+            is_note_modal_open: true,
+            is_tab_rename_modal_open: true,
+            is_update_modal_open: true,
+            is_bookmark_drawer_open: true,
+            is_command_palette_open: true,
+            is_line_detail_open: true,
+            has_selection: selection.selected_row.is_some(),
+            ..Default::default()
+        }),
         EscapeAction::CloseDeviceSelector
     );
 
     // Priority 3: Modals take precedence over Line Detail and selection
     assert_eq!(
-        determine_escape_action(
-            false,
-            false,
-            true,
-            false,
-            false,
-            false,
-            false,
-            false,
-            true,
-            selection.selected_row.is_some()
-        ),
+        determine_escape_action(EscapeContext {
+            is_filter_modal_open: true,
+            is_line_detail_open: true,
+            has_selection: selection.selected_row.is_some(),
+            ..Default::default()
+        }),
         EscapeAction::CloseFilterModal
     );
     assert_eq!(
-        determine_escape_action(
-            false,
-            false,
-            false,
-            true,
-            false,
-            false,
-            false,
-            false,
-            true,
-            selection.selected_row.is_some()
-        ),
+        determine_escape_action(EscapeContext {
+            is_note_modal_open: true,
+            is_line_detail_open: true,
+            has_selection: selection.selected_row.is_some(),
+            ..Default::default()
+        }),
         EscapeAction::CloseNoteModal
     );
     assert_eq!(
-        determine_escape_action(
-            false,
-            false,
-            false,
-            false,
-            true,
-            false,
-            false,
-            false,
-            true,
-            selection.selected_row.is_some()
-        ),
+        determine_escape_action(EscapeContext {
+            is_tab_rename_modal_open: true,
+            is_line_detail_open: true,
+            has_selection: selection.selected_row.is_some(),
+            ..Default::default()
+        }),
         EscapeAction::CloseTabRenameModal
     );
     assert_eq!(
-        determine_escape_action(
-            false,
-            false,
-            false,
-            false,
-            false,
-            true,
-            false,
-            false,
-            true,
-            selection.selected_row.is_some()
-        ),
+        determine_escape_action(EscapeContext {
+            is_update_modal_open: true,
+            is_line_detail_open: true,
+            has_selection: selection.selected_row.is_some(),
+            ..Default::default()
+        }),
         EscapeAction::CloseUpdateModal
     );
     assert_eq!(
-        determine_escape_action(
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            true,
-            false,
-            true,
-            selection.selected_row.is_some()
-        ),
+        determine_escape_action(EscapeContext {
+            is_bookmark_drawer_open: true,
+            is_line_detail_open: true,
+            has_selection: selection.selected_row.is_some(),
+            ..Default::default()
+        }),
         EscapeAction::CloseBookmarkDrawer
     );
     assert_eq!(
-        determine_escape_action(
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            true,
-            true,
-            selection.selected_row.is_some()
-        ),
+        determine_escape_action(EscapeContext {
+            is_command_palette_open: true,
+            is_line_detail_open: true,
+            has_selection: selection.selected_row.is_some(),
+            ..Default::default()
+        }),
         EscapeAction::CloseCommandPalette
     );
 
     // Priority 3b: Line Detail inspector closes before clearing row selection
     line_detail_open = true;
     assert_eq!(
-        determine_escape_action(
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            line_detail_open,
-            selection.selected_row.is_some()
-        ),
+        determine_escape_action(EscapeContext {
+            is_line_detail_open: line_detail_open,
+            has_selection: selection.selected_row.is_some(),
+            ..Default::default()
+        }),
         EscapeAction::CloseLineDetail
     );
     line_detail_open = false;
 
     // Priority 4: Selection clearing when no popovers, modals, or Line Detail are open
     assert_eq!(
-        determine_escape_action(
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            line_detail_open,
-            selection.selected_row.is_some()
-        ),
+        determine_escape_action(EscapeContext {
+            is_line_detail_open: line_detail_open,
+            has_selection: selection.selected_row.is_some(),
+            ..Default::default()
+        }),
         EscapeAction::ClearSelection
     );
 
@@ -1080,18 +1019,10 @@ fn test_overflow_menu_state_and_escape_priority() {
 
     // Once cleared, action becomes None
     assert_eq!(
-        determine_escape_action(
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            selection.selected_row.is_some()
-        ),
+        determine_escape_action(EscapeContext {
+            has_selection: selection.selected_row.is_some(),
+            ..Default::default()
+        }),
         EscapeAction::None
     );
 
@@ -1282,7 +1213,9 @@ fn test_milestone4_collapsible_timeline_and_zen_focus_mode() {
     use loganalysis_gui::modals::command_palette::{
         get_palette_commands, palette_command_action_name, PaletteCommandId,
     };
-    use loganalysis_gui::workspace::{determine_escape_action, EscapeAction, WORKSPACE_DEFAULTS};
+    use loganalysis_gui::workspace::{
+        determine_escape_action, EscapeAction, EscapeContext, WORKSPACE_DEFAULTS,
+    };
     use loganalysis_gui::{
         default_keybinding_specs, workspace_shows_activity_bar, workspace_shows_filter_dock,
         workspace_shows_status_bar, LogAnalysisWorkspace,
@@ -1460,9 +1393,7 @@ fn test_milestone4_collapsible_timeline_and_zen_focus_mode() {
 
     // 7. Verification of Escape key dismissal fallback (None permits Zen mode exit in workspace::handle_escape)
     assert_eq!(
-        determine_escape_action(
-            false, false, false, false, false, false, false, false, false, false
-        ),
+        determine_escape_action(EscapeContext::default()),
         EscapeAction::None
     );
 }
@@ -1474,7 +1405,8 @@ fn test_workspace_controller_snapshots_and_defaults() {
         AdbController, BookmarkController, SearchController, SplitViewController,
     };
     use loganalysis_gui::types::{
-        AdbStreamState, BookmarkDrawerState, SearchState, SplitViewState,
+        AdbStreamState, BookmarkDrawerState, CommandPaletteState, FilterDockState, LineDetailState,
+        SearchState, SplitViewState, UpdaterState,
     };
     use loganalysis_gui::workspace::WORKSPACE_DEFAULTS;
     use loganalysis_gui::LogAnalysisWorkspace;
@@ -1486,6 +1418,11 @@ fn test_workspace_controller_snapshots_and_defaults() {
         LogAnalysisWorkspace::bookmark_drawer_state;
     let _: fn(&LogAnalysisWorkspace) -> SearchState = LogAnalysisWorkspace::search_state;
     let _: fn(&LogAnalysisWorkspace) -> SplitViewState = LogAnalysisWorkspace::split_view_state;
+    let _: fn(&LogAnalysisWorkspace) -> LineDetailState = LogAnalysisWorkspace::line_detail_state;
+    let _: fn(&LogAnalysisWorkspace) -> CommandPaletteState =
+        LogAnalysisWorkspace::command_palette_state;
+    let _: fn(&LogAnalysisWorkspace) -> FilterDockState = LogAnalysisWorkspace::filter_dock_state;
+    let _: fn(&LogAnalysisWorkspace) -> UpdaterState = LogAnalysisWorkspace::updater_state;
     let defaults = std::hint::black_box(WORKSPACE_DEFAULTS);
     assert!(!defaults.is_timeline_visible);
     assert!(!defaults.is_zen_mode);
@@ -1642,7 +1579,7 @@ fn test_escape_priority_with_controllers() {
     use loganalysis_gui::controllers::{AdbController, BookmarkController};
     use loganalysis_gui::selection::SelectionModel;
     use loganalysis_gui::types::FilterEditState;
-    use loganalysis_gui::workspace::{determine_escape_action, EscapeAction};
+    use loganalysis_gui::workspace::{determine_escape_action, EscapeAction, EscapeContext};
 
     let mut is_overflow_menu_open = true;
     let mut adb = AdbController::new();
@@ -1672,18 +1609,18 @@ fn test_escape_priority_with_controllers() {
                 sel: &SelectionModel| {
         let adb_state = adb_ctrl.state();
         let bm_state = bm_ctrl.state();
-        determine_escape_action(
-            overflow,
-            adb_state.is_device_selector_open,
-            filter_modal.is_open,
-            bm_state.is_note_modal_open,
-            tab_rename_modal,
-            update_modal,
-            bm_state.is_bookmark_drawer_open,
-            palette,
-            line_detail,
-            sel.selected_row.is_some(),
-        )
+        determine_escape_action(EscapeContext {
+            is_overflow_menu_open: overflow,
+            is_device_selector_open: adb_state.is_device_selector_open,
+            is_filter_modal_open: filter_modal.is_open,
+            is_note_modal_open: bm_state.is_note_modal_open,
+            is_tab_rename_modal_open: tab_rename_modal,
+            is_update_modal_open: update_modal,
+            is_bookmark_drawer_open: bm_state.is_bookmark_drawer_open,
+            is_command_palette_open: palette,
+            is_line_detail_open: line_detail,
+            has_selection: sel.selected_row.is_some(),
+        })
     };
 
     // Walk strictly down the 11-level Escape priority chain driven by controller snapshots
@@ -2553,7 +2490,7 @@ fn test_escape_priority_unaffected_by_update_toast() {
     use loganalysis_gui::workspace::updater::{
         resolve_update_notification_visibility, ReleaseInfo, UpdateCheckState, UpdateSettings,
     };
-    use loganalysis_gui::workspace::{determine_escape_action, EscapeAction};
+    use loganalysis_gui::workspace::{determine_escape_action, EscapeAction, EscapeContext};
 
     let release = ReleaseInfo {
         tag_name: "v0.2.8".to_string(),
@@ -2569,27 +2506,48 @@ fn test_escape_priority_unaffected_by_update_toast() {
 
     // 11-level Escape priority chain behaves identically
     assert_eq!(
-        determine_escape_action(true, true, true, true, true, true, true, true, true, true),
+        determine_escape_action(EscapeContext {
+            is_overflow_menu_open: true,
+            is_device_selector_open: true,
+            is_filter_modal_open: true,
+            is_note_modal_open: true,
+            is_tab_rename_modal_open: true,
+            is_update_modal_open: true,
+            is_bookmark_drawer_open: true,
+            is_command_palette_open: true,
+            is_line_detail_open: true,
+            has_selection: true,
+        }),
         EscapeAction::CloseOverflowMenu
     );
     assert_eq!(
-        determine_escape_action(false, false, false, false, false, true, true, true, true, true),
+        determine_escape_action(EscapeContext {
+            is_update_modal_open: true,
+            is_bookmark_drawer_open: true,
+            is_command_palette_open: true,
+            is_line_detail_open: true,
+            has_selection: true,
+            ..Default::default()
+        }),
         EscapeAction::CloseUpdateModal
     );
     assert_eq!(
-        determine_escape_action(false, false, false, false, false, false, false, false, true, true),
+        determine_escape_action(EscapeContext {
+            is_line_detail_open: true,
+            has_selection: true,
+            ..Default::default()
+        }),
         EscapeAction::CloseLineDetail
     );
     assert_eq!(
-        determine_escape_action(
-            false, false, false, false, false, false, false, false, false, true
-        ),
+        determine_escape_action(EscapeContext {
+            has_selection: true,
+            ..Default::default()
+        }),
         EscapeAction::ClearSelection
     );
     assert_eq!(
-        determine_escape_action(
-            false, false, false, false, false, false, false, false, false, false
-        ),
+        determine_escape_action(EscapeContext::default()),
         EscapeAction::None
     );
 }

@@ -31,34 +31,14 @@ pub use recent_files::{
 pub use selection::ActiveSelectedLine;
 pub use split_view::probe_parent_timestamp;
 
-/// Default height in logical pixels of the collapsible Line Detail inspector panel.
-pub const DEFAULT_LINE_DETAIL_HEIGHT: f32 = 160.0;
-/// Minimum allowed height in logical pixels of the collapsible Line Detail inspector panel.
-pub const MIN_LINE_DETAIL_HEIGHT: f32 = 90.0;
-/// Maximum allowed height in logical pixels of the collapsible Line Detail inspector panel.
-pub const MAX_LINE_DETAIL_HEIGHT: f32 = 420.0;
+pub use crate::controllers::line_detail::{
+    clamp_line_detail_height, LineDetailCacheKey, DEFAULT_LINE_DETAIL_HEIGHT,
+    MAX_LINE_DETAIL_HEIGHT, MIN_LINE_DETAIL_HEIGHT,
+};
 /// Horizontal keyboard scroll step in logical pixels for Left/Right arrow keys.
 pub const H_SCROLL_STEP_PX: f32 = 40.0;
 /// Accelerated horizontal keyboard scroll step in logical pixels when holding Shift.
 pub const H_SCROLL_FAST_STEP_PX: f32 = 160.0;
-
-/// Clamps Line Detail inspector panel height adjustment from `start_height + delta` to `[90.0, 420.0]`.
-#[inline]
-pub fn clamp_line_detail_height(start_height: f32, delta: f32) -> f32 {
-    let sum = start_height + delta;
-    if !sum.is_finite() {
-        return DEFAULT_LINE_DETAIL_HEIGHT;
-    }
-    sum.clamp(MIN_LINE_DETAIL_HEIGHT, MAX_LINE_DETAIL_HEIGHT)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LineDetailCacheKey {
-    pub is_secondary: bool,
-    pub abs_source_idx: usize,
-    pub pretty_json: bool,
-    pub line_len: usize,
-}
 
 use gpui::*;
 use loganalysis_core::*;
@@ -67,13 +47,14 @@ use std::sync::Arc;
 
 use crate::components::text_input::{TextInput, TextInputEvent};
 use crate::controllers::{
-    AdbController, BookmarkController, SearchController, SplitViewController,
+    AdbController, BookmarkController, CommandPaletteController, FilterDockController,
+    LineDetailController, SearchController, SplitViewController, UpdaterController,
 };
 use crate::selection::SelectionModel;
 use crate::theme::Theme;
 use crate::types::{
-    AdbStreamState, BookmarkDrawerState, FilterDropTarget, FilterEditState, FilterPanelPosition,
-    InputFocusTarget, SearchState, SplitViewState,
+    AdbStreamState, BookmarkDrawerState, CommandPaletteState, FilterDockState, FilterDropTarget,
+    FilterEditState, InputFocusTarget, LineDetailState, SearchState, SplitViewState, UpdaterState,
 };
 
 /// Default workspace visibility/mode flags applied on workspace initialization.
@@ -157,7 +138,6 @@ pub struct LogAnalysisWorkspace {
     pub(crate) pattern_history_gen: u64,
     pub(crate) is_dark_theme: bool,
     pub(crate) full_line_display: bool,
-    pub(crate) filter_panel_position: FilterPanelPosition,
     pub(crate) is_dragging_scrollbar: bool,
     pub(crate) is_dragging_secondary_scrollbar: bool,
     pub(crate) is_dragging_h_scrollbar: bool,
@@ -171,23 +151,12 @@ pub struct LogAnalysisWorkspace {
     pub is_zen_mode: bool,
 
     // Line Detail Inspector state
-    pub(crate) is_line_detail_open: bool,
-    pub(crate) line_detail_height: f32,
-    pub(crate) is_resizing_line_detail: bool,
-    pub(crate) line_detail_drag_start_pos: Option<Point<Pixels>>,
-    pub(crate) line_detail_drag_start_height: f32,
+    pub(crate) line_detail: LineDetailController,
     pub(crate) line_detail_scroll_handle: ScrollHandle,
-    pub(crate) is_line_detail_json_pretty: bool,
-    pub(crate) line_detail_inspected_key: Option<(bool, usize)>,
-    pub(crate) cached_line_detail: Option<(
-        LineDetailCacheKey,
-        crate::components::log_view::LineDetailFormatted,
-    )>,
 
     // Command Palette state
-    pub(crate) is_command_palette_open: bool,
+    pub(crate) command_palette: CommandPaletteController,
     pub(crate) palette_input: Entity<TextInput>,
-    pub(crate) palette_selected_index: usize,
     pub(crate) palette_scroll_handle: ScrollHandle,
 
     // Bookmark state
@@ -204,28 +173,12 @@ pub struct LogAnalysisWorkspace {
     // Column View state
     pub(crate) is_column_view: bool,
 
-    // Workstation & Facets state
-    pub(crate) is_filter_dock_visible: bool,
-    pub(crate) is_facets_visible: bool,
-    pub(crate) facet_tags: Vec<(String, usize)>,
-    pub(crate) has_auto_sampled_facets: bool,
-
-    // Resizable Filter Dock state
-    pub(crate) filter_dock_width: f32,
-    pub(crate) filter_dock_height: f32,
-    pub(crate) is_resizing_filter_dock: bool,
-    pub(crate) filter_dock_drag_start_pos: Option<Point<Pixels>>,
-    pub(crate) filter_dock_drag_start_size: f32,
+    // Filter Dock & Facets state
+    pub(crate) filter_dock: FilterDockController,
 
     // Auto-updater state
-    pub(crate) update_settings: updater::UpdateSettings,
-    pub(crate) update_settings_loaded: bool,
-    pub(crate) update_settings_user_edit_gen: u64,
-    pub(crate) update_check_state: updater::UpdateCheckState,
-    pub(crate) update_check_gen: u64,
-    pub(crate) is_update_modal_open: bool,
+    pub(crate) updater: UpdaterController,
     pub(crate) update_notes_scroll_handle: ScrollHandle,
-    pub(crate) dismissed_update_toast_tag: Option<String>,
 }
 
 /// Priority action to execute when Escape key is pressed in the application,
@@ -249,39 +202,42 @@ pub enum EscapeAction {
     None,
 }
 
-/// Evaluates reverse z-order Escape dismissal priority across application UI elements
-#[allow(clippy::too_many_arguments)]
-pub fn determine_escape_action(
-    is_overflow_menu_open: bool,
-    is_device_selector_open: bool,
-    is_filter_modal_open: bool,
-    is_note_modal_open: bool,
-    is_tab_rename_modal_open: bool,
-    is_update_modal_open: bool,
-    is_bookmark_drawer_open: bool,
-    is_command_palette_open: bool,
-    is_line_detail_open: bool,
-    has_selection: bool,
-) -> EscapeAction {
-    if is_overflow_menu_open {
+/// Active overlay and selection flags evaluated in reverse z-order by [`determine_escape_action`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EscapeContext {
+    pub is_overflow_menu_open: bool,
+    pub is_device_selector_open: bool,
+    pub is_filter_modal_open: bool,
+    pub is_note_modal_open: bool,
+    pub is_tab_rename_modal_open: bool,
+    pub is_update_modal_open: bool,
+    pub is_bookmark_drawer_open: bool,
+    pub is_command_palette_open: bool,
+    pub is_line_detail_open: bool,
+    pub has_selection: bool,
+}
+
+/// Evaluates reverse z-order Escape dismissal priority across application UI elements.
+pub fn determine_escape_action(ctx: EscapeContext) -> EscapeAction {
+    if ctx.is_overflow_menu_open {
         EscapeAction::CloseOverflowMenu
-    } else if is_device_selector_open {
+    } else if ctx.is_device_selector_open {
         EscapeAction::CloseDeviceSelector
-    } else if is_filter_modal_open {
+    } else if ctx.is_filter_modal_open {
         EscapeAction::CloseFilterModal
-    } else if is_note_modal_open {
+    } else if ctx.is_note_modal_open {
         EscapeAction::CloseNoteModal
-    } else if is_tab_rename_modal_open {
+    } else if ctx.is_tab_rename_modal_open {
         EscapeAction::CloseTabRenameModal
-    } else if is_update_modal_open {
+    } else if ctx.is_update_modal_open {
         EscapeAction::CloseUpdateModal
-    } else if is_bookmark_drawer_open {
+    } else if ctx.is_bookmark_drawer_open {
         EscapeAction::CloseBookmarkDrawer
-    } else if is_command_palette_open {
+    } else if ctx.is_command_palette_open {
         EscapeAction::CloseCommandPalette
-    } else if is_line_detail_open {
+    } else if ctx.is_line_detail_open {
         EscapeAction::CloseLineDetail
-    } else if has_selection {
+    } else if ctx.has_selection {
         EscapeAction::ClearSelection
     } else {
         EscapeAction::None
@@ -487,7 +443,7 @@ impl LogAnalysisWorkspace {
                     this.close_command_palette(cx);
                 }
                 TextInputEvent::Change => {
-                    this.palette_selected_index = 0;
+                    this.command_palette.reset_selection();
                     this.palette_scroll_handle.scroll_to_item(0);
                     cx.notify();
                 }
@@ -532,7 +488,6 @@ impl LogAnalysisWorkspace {
 
         let mut split_view = SplitViewController::new();
         split_view.is_split_vertical = true;
-        let (default_dock_width, default_dock_height) = default_filter_dock_size();
 
         let mut workspace = Self {
             focus_handle: cx.focus_handle(),
@@ -596,7 +551,6 @@ impl LogAnalysisWorkspace {
             pattern_history_gen: 0,
             is_dark_theme: false,
             full_line_display: WORKSPACE_DEFAULTS.full_line_display,
-            filter_panel_position: FilterPanelPosition::Bottom,
             is_dragging_scrollbar: false,
             is_dragging_secondary_scrollbar: false,
             is_dragging_h_scrollbar: false,
@@ -610,18 +564,10 @@ impl LogAnalysisWorkspace {
             secondary_last_clamped_scroll_y: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             is_overflow_menu_open: false,
             is_zen_mode: WORKSPACE_DEFAULTS.is_zen_mode,
-            is_line_detail_open: false,
-            line_detail_height: DEFAULT_LINE_DETAIL_HEIGHT,
-            is_resizing_line_detail: false,
-            line_detail_drag_start_pos: None,
-            line_detail_drag_start_height: DEFAULT_LINE_DETAIL_HEIGHT,
+            line_detail: LineDetailController::new(),
             line_detail_scroll_handle: ScrollHandle::new(),
-            is_line_detail_json_pretty: true,
-            line_detail_inspected_key: None,
-            cached_line_detail: None,
-            is_command_palette_open: false,
+            command_palette: CommandPaletteController::new(),
             palette_input,
-            palette_selected_index: 0,
             palette_scroll_handle: ScrollHandle::new(),
             bookmarks: BookmarkController::new(),
             note_input,
@@ -633,23 +579,9 @@ impl LogAnalysisWorkspace {
             secondary_selection: SelectionModel::new(),
 
             is_column_view: false,
-            is_filter_dock_visible: true,
-            is_facets_visible: true,
-            facet_tags: Vec::new(),
-            has_auto_sampled_facets: false,
-            filter_dock_width: default_dock_width,
-            filter_dock_height: default_dock_height,
-            is_resizing_filter_dock: false,
-            filter_dock_drag_start_pos: None,
-            filter_dock_drag_start_size: 0.0,
-            update_settings: updater::UpdateSettings::default(),
-            update_settings_loaded: false,
-            update_settings_user_edit_gen: 0,
-            update_check_state: updater::UpdateCheckState::Idle,
-            update_check_gen: 0,
-            is_update_modal_open: false,
+            filter_dock: FilterDockController::new(),
+            updater: UpdaterController::new(),
             update_notes_scroll_handle: ScrollHandle::new(),
-            dismissed_update_toast_tag: None,
         };
         workspace.load_recent_files_async(cx);
         workspace.load_pattern_history_async(cx);
@@ -675,6 +607,26 @@ impl LogAnalysisWorkspace {
     /// Returns a snapshot of dual-pane split-view state.
     pub fn split_view_state(&self) -> SplitViewState {
         self.split_view.state()
+    }
+
+    /// Returns a snapshot of Line Detail inspector controller state.
+    pub fn line_detail_state(&self) -> LineDetailState {
+        self.line_detail.state()
+    }
+
+    /// Returns a snapshot of Command Palette controller state.
+    pub fn command_palette_state(&self) -> CommandPaletteState {
+        self.command_palette.state()
+    }
+
+    /// Returns a snapshot of Filter Dock & Forensic Facets controller state.
+    pub fn filter_dock_state(&self) -> FilterDockState {
+        self.filter_dock.state()
+    }
+
+    /// Returns a snapshot of Stage 1 Auto-Updater controller state.
+    pub fn updater_state(&self) -> UpdaterState {
+        self.updater.state()
     }
 
     /// Collects all active filter rules across enabled filter tabs.
@@ -1083,18 +1035,18 @@ impl LogAnalysisWorkspace {
         }
         let has_selection = !self.selection.is_empty()
             || (self.split_view.is_split_view && !self.secondary_selection.is_empty());
-        match determine_escape_action(
-            self.is_overflow_menu_open,
-            self.adb.is_device_selector_open,
-            self.filter_edit_modal.is_open,
-            self.bookmarks.is_note_modal_open,
-            self.is_tab_rename_modal_open,
-            self.is_update_modal_open,
-            self.bookmarks.is_drawer_open,
-            self.is_command_palette_open,
-            self.is_line_detail_open,
+        match determine_escape_action(EscapeContext {
+            is_overflow_menu_open: self.is_overflow_menu_open,
+            is_device_selector_open: self.adb.is_device_selector_open,
+            is_filter_modal_open: self.filter_edit_modal.is_open,
+            is_note_modal_open: self.bookmarks.is_note_modal_open,
+            is_tab_rename_modal_open: self.is_tab_rename_modal_open,
+            is_update_modal_open: self.updater.is_modal_open,
+            is_bookmark_drawer_open: self.bookmarks.is_drawer_open,
+            is_command_palette_open: self.command_palette.is_open,
+            is_line_detail_open: self.line_detail.is_open,
             has_selection,
-        ) {
+        }) {
             EscapeAction::CloseOverflowMenu => {
                 self.close_overflow_menu(cx);
                 true
@@ -1153,8 +1105,8 @@ impl LogAnalysisWorkspace {
             self.filter_edit_modal.is_open,
             self.bookmarks.is_note_modal_open,
             self.is_tab_rename_modal_open,
-            self.is_command_palette_open,
-            self.is_update_modal_open,
+            self.command_palette.is_open,
+            self.updater.is_modal_open,
         )
     }
 
@@ -1245,8 +1197,8 @@ impl LogAnalysisWorkspace {
             self.filter_edit_modal.is_open,
             self.bookmarks.is_note_modal_open,
             self.is_tab_rename_modal_open,
-            self.is_update_modal_open,
-            self.is_command_palette_open,
+            self.updater.is_modal_open,
+            self.command_palette.is_open,
             self.bookmarks.is_drawer_open,
         ) {
             ModalKeyLayer::FilterEditModal => {
@@ -1761,8 +1713,7 @@ impl LogAnalysisWorkspace {
 
     /// Opens the collapsible Line Detail inspector panel (idempotent).
     pub fn open_line_detail(&mut self, cx: &mut Context<Self>) {
-        if !self.is_line_detail_open {
-            self.is_line_detail_open = true;
+        if self.line_detail.open() {
             self.reset_line_detail_scroll_if_line_changed();
             cx.notify();
         }
@@ -1770,21 +1721,18 @@ impl LogAnalysisWorkspace {
 
     /// Closes the collapsible Line Detail inspector panel while preserving selection.
     pub fn close_line_detail(&mut self, cx: &mut Context<Self>) {
-        if self.is_line_detail_open || self.is_resizing_line_detail {
-            self.is_line_detail_open = false;
-            self.is_resizing_line_detail = false;
-            self.line_detail_drag_start_pos = None;
+        if self.line_detail.close() {
             cx.notify();
         }
     }
 
     /// Toggles the collapsible Line Detail inspector panel (`Ctrl+Shift+D`).
     pub fn toggle_line_detail(&mut self, cx: &mut Context<Self>) {
-        if self.is_line_detail_open {
+        if self.line_detail.is_open {
             self.close_line_detail(cx);
             self.status_text = "Line Detail Inspector: Closed".into();
         } else {
-            self.is_line_detail_open = true;
+            self.line_detail.open();
             self.reset_line_detail_scroll_if_line_changed();
             self.status_text = "Line Detail Inspector: Open".into();
         }
@@ -1793,8 +1741,7 @@ impl LogAnalysisWorkspace {
 
     /// Toggles JSON pretty-printing inside the Line Detail inspector and resets scroll to top.
     pub fn toggle_line_detail_json_pretty(&mut self, cx: &mut Context<Self>) {
-        self.is_line_detail_json_pretty = !self.is_line_detail_json_pretty;
-        self.cached_line_detail = None;
+        self.line_detail.toggle_json_pretty();
         self.line_detail_scroll_handle.set_offset(Point::default());
         self.ensure_line_detail_cache();
         cx.notify();
@@ -1802,9 +1749,7 @@ impl LogAnalysisWorkspace {
 
     /// Starts interactive height resizing of the Line Detail panel from mouse position.
     pub fn start_resizing_line_detail(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
-        self.is_resizing_line_detail = true;
-        self.line_detail_drag_start_pos = Some(pos);
-        self.line_detail_drag_start_height = self.line_detail_height;
+        self.line_detail.start_resize(pos);
         cx.notify();
     }
 
@@ -1814,34 +1759,21 @@ impl LogAnalysisWorkspace {
         current_pos: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_resizing_line_detail {
-            return;
-        }
-        let Some(start_pos) = self.line_detail_drag_start_pos else {
-            return;
-        };
-        let start_y: f32 = start_pos.y.into();
-        let current_y: f32 = current_pos.y.into();
-        let delta = start_y - current_y;
-        let new_height = clamp_line_detail_height(self.line_detail_drag_start_height, delta);
-        if (self.line_detail_height - new_height).abs() > 0.5 {
-            self.line_detail_height = new_height;
+        if self.line_detail.update_resize(current_pos) {
             cx.notify();
         }
     }
 
     /// Finishes interactive height resizing of the Line Detail panel.
     pub fn stop_resizing_line_detail(&mut self, cx: &mut Context<Self>) {
-        if self.is_resizing_line_detail {
-            self.is_resizing_line_detail = false;
-            self.line_detail_drag_start_pos = None;
+        if self.line_detail.stop_resize() {
             cx.notify();
         }
     }
 
     /// Resets the Line Detail panel height to the default `160.0px`.
     pub fn reset_line_detail_height(&mut self, cx: &mut Context<Self>) {
-        self.line_detail_height = DEFAULT_LINE_DETAIL_HEIGHT;
+        self.line_detail.reset_height();
         cx.notify();
     }
 
@@ -1850,9 +1782,7 @@ impl LogAnalysisWorkspace {
         let next_key = self
             .resolve_active_selected_line()
             .map(|sel| (sel.is_secondary_pane, sel.abs_source_idx));
-        if self.line_detail_inspected_key != next_key {
-            self.line_detail_inspected_key = next_key;
-            self.cached_line_detail = None;
+        if self.line_detail.sync_inspected_key(next_key) {
             self.line_detail_scroll_handle.set_offset(Point::default());
         }
     }
@@ -1860,28 +1790,14 @@ impl LogAnalysisWorkspace {
     /// Ensures the cached formatted Line Detail payload matches the currently selected line and JSON mode.
     pub(crate) fn ensure_line_detail_cache(&mut self) {
         let Some(active) = self.resolve_active_selected_line() else {
-            self.cached_line_detail = None;
+            self.line_detail.clear_cache();
             return;
         };
-        let key = LineDetailCacheKey {
-            is_secondary: active.is_secondary_pane,
-            abs_source_idx: active.abs_source_idx,
-            pretty_json: self.is_line_detail_json_pretty,
-            line_len: active.line_text.len(),
-        };
-        if self
-            .cached_line_detail
-            .as_ref()
-            .is_some_and(|(cached_key, _)| *cached_key == key)
-        {
-            return;
-        }
-        let formatted = crate::components::log_view::format_line_detail_text(
+        self.line_detail.ensure_cache(
+            active.is_secondary_pane,
+            active.abs_source_idx,
             active.line_text.as_ref(),
-            self.is_line_detail_json_pretty,
-            crate::components::log_view::LINE_DETAIL_RENDER_MAX_BYTES,
         );
-        self.cached_line_detail = Some((key, formatted));
     }
 
     /// Scrolls the primary log viewport to the latest visible row if non-empty.
@@ -1964,8 +1880,8 @@ impl LogAnalysisWorkspace {
     /// Cycles filter panel dock position through Bottom -> Left -> Right -> Bottom
     pub fn toggle_filter_panel_position(&mut self, cx: &mut Context<Self>) {
         self.clear_filter_drag_state_fields();
-        self.filter_panel_position = self.filter_panel_position.next();
-        self.status_text = self.filter_panel_position.status_message().into();
+        let next_pos = self.filter_dock.cycle_position();
+        self.status_text = next_pos.status_message().into();
         cx.notify();
     }
 
@@ -2000,7 +1916,7 @@ impl LogAnalysisWorkspace {
             &mut self.selection,
             &mut self.bookmarks,
             &mut self.adb,
-            &mut self.has_auto_sampled_facets,
+            &mut self.filter_dock,
         );
         self.filter_result = None;
         self.filter_result_revision = self.filter_result_revision.wrapping_add(1);
@@ -2008,7 +1924,6 @@ impl LogAnalysisWorkspace {
         self.analytics_rows_mirror = None;
         self.heatmap_data = None;
         self.timeline_data = None;
-        self.facet_tags.clear();
         self.scroll_handle
             .0
             .borrow()
@@ -2018,8 +1933,7 @@ impl LogAnalysisWorkspace {
         self.is_dragging_scrollbar = false;
         self.is_dragging_h_scrollbar = false;
         self.h_scrollbar_drag_grab_offset = None;
-        self.line_detail_inspected_key = None;
-        self.cached_line_detail = None;
+        self.line_detail.reset_for_source_switch();
         self.line_detail_scroll_handle.set_offset(Point::default());
     }
 
@@ -2331,7 +2245,7 @@ pub(crate) fn reset_derived_controllers_and_tokens(
     selection: &mut SelectionModel,
     bookmarks: &mut BookmarkController,
     adb: &mut AdbController,
-    has_auto_sampled_facets: &mut bool,
+    filter_dock: &mut FilterDockController,
 ) {
     filter_cancel_gen.fetch_add(1, Ordering::Relaxed);
     search_ctrl.abort_ongoing_searches();
@@ -2341,7 +2255,7 @@ pub(crate) fn reset_derived_controllers_and_tokens(
     bookmarks.clear();
     bookmarks.close_drawer();
     bookmarks.close_note_modal();
-    *has_auto_sampled_facets = false;
+    filter_dock.reset_facets();
     adb.is_paused = false;
     adb.pending_full_reapply_gen = None;
     adb.clear_paused_buffer();
@@ -2618,7 +2532,9 @@ mod tests {
             is_source_generation_current, next_source_generation,
             reset_derived_controllers_and_tokens, should_auto_sample_facets,
         };
-        use crate::controllers::{AdbController, BookmarkController, SearchController};
+        use crate::controllers::{
+            AdbController, BookmarkController, FilterDockController, SearchController,
+        };
         use crate::selection::SelectionModel;
         use loganalysis_core::LineSeverity;
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -2649,7 +2565,9 @@ mod tests {
         adb.paused_line_count = 5;
         adb.paused_buffer.push_back(vec!["buffered".into()]);
 
-        let mut has_auto_sampled_facets = true;
+        let mut filter_dock = FilterDockController::new();
+        filter_dock.facet_tags = vec![("Tag".to_string(), 3)];
+        filter_dock.has_auto_sampled_facets = true;
 
         reset_derived_controllers_and_tokens(
             &filter_gen,
@@ -2658,7 +2576,7 @@ mod tests {
             &mut selection,
             &mut bookmarks,
             &mut adb,
-            &mut has_auto_sampled_facets,
+            &mut filter_dock,
         );
 
         // [HIGH-1]: reset invalidates search_ctrl.cancel_gen and clears match_status
@@ -2673,21 +2591,22 @@ mod tests {
         assert_eq!(adb.paused_line_count, 0);
         assert!(adb.paused_buffer.is_empty());
 
-        // [LOW-8f]: auto-sampled facets flag cleared on reset and gated until reset
-        assert!(!has_auto_sampled_facets);
+        // [LOW-8f]: auto-sampled facets flag and facet tags cleared on reset and gated until reset
+        assert!(!filter_dock.has_auto_sampled_facets);
+        assert!(filter_dock.facet_tags.is_empty());
         assert!(!should_auto_sample_facets(
-            has_auto_sampled_facets,
+            filter_dock.has_auto_sampled_facets,
             true,
             99
         ));
         assert!(should_auto_sample_facets(
-            has_auto_sampled_facets,
+            filter_dock.has_auto_sampled_facets,
             true,
             100
         ));
-        has_auto_sampled_facets = true;
+        filter_dock.has_auto_sampled_facets = true;
         assert!(!should_auto_sample_facets(
-            has_auto_sampled_facets,
+            filter_dock.has_auto_sampled_facets,
             true,
             25_000
         ));

@@ -173,7 +173,7 @@ Before committing changes, the following quality gates must be satisfied:
 1. **Formatting**: `cargo fmt --all -- --check` (0 diffs).
 2. **Workspace Compilation**: `cargo check --workspace --all-targets` (0 warnings).
 3. **Strict Lints**: `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings).
-4. **Automated Test Suite**: `cargo test --workspace` (584/584 tests pass, 0 failed, 0 ignored).
+4. **Automated Test Suite**: `cargo test --workspace` (594/594 tests pass, 0 failed, 0 ignored).
 5. **Rustdoc Validation**: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` (0 warnings).
 6. **Supply Chain & Dependency Checks**: `cargo audit` and `cargo deny check`.
 7. **Dialog Specifications**: Verify `*.log`, `*.txt`, `*.json`, `*.html`, `*.*` filters are tested in `dialogs::tests`.

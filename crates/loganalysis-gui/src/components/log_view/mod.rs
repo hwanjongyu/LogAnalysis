@@ -111,7 +111,7 @@ pub fn render_log_viewport(
         // Main log viewport + floating bars wrapper
         .child(main_content_wrapper)
         // Collapsible Line Detail Inspector
-        .when(workspace.is_line_detail_open, |s| {
+        .when(workspace.line_detail.is_open, |s| {
             s.child(render_line_detail_splitter(workspace, cx))
                 .child(render_line_detail_panel(workspace, cx))
         })
@@ -316,10 +316,10 @@ pub fn render_selection_action_bar(
                     .px(px(7.0))
                     .py(px(2.5))
                     .rounded_sm()
-                    .when(workspace.is_line_detail_open, |s| {
+                    .when(workspace.line_detail.is_open, |s| {
                         s.bg(theme.accent_muted).text_color(theme.accent_muted_fg)
                     })
-                    .when(!workspace.is_line_detail_open, |s| {
+                    .when(!workspace.line_detail.is_open, |s| {
                         s.text_color(theme.text_primary)
                     })
                     .hover(move |s| s.bg(theme.btn_hover))

@@ -2,60 +2,13 @@ use gpui::*;
 use loganalysis_core::*;
 
 use super::LogAnalysisWorkspace;
-use crate::types::FilterPanelPosition;
+pub use crate::controllers::filter_dock::{
+    clamp_filter_dock_height, clamp_filter_dock_width, compute_filter_dock_resize_delta,
+    default_filter_dock_size, DEFAULT_FILTER_DOCK_HEIGHT, DEFAULT_FILTER_DOCK_WIDTH,
+    MAX_FILTER_DOCK_HEIGHT, MAX_FILTER_DOCK_WIDTH, MIN_FILTER_DOCK_HEIGHT, MIN_FILTER_DOCK_WIDTH,
+};
 
 pub const FACET_FILTER_PALETTE: [&str; 5] = ["Cyan", "Green", "Orchid", "Yellow", "Blue"];
-
-/// Default filter dock width in logical pixels when docked on the left or right.
-pub const DEFAULT_FILTER_DOCK_WIDTH: f32 = 310.0;
-/// Default filter dock height in logical pixels when docked at the bottom.
-pub const DEFAULT_FILTER_DOCK_HEIGHT: f32 = 220.0;
-/// Minimum allowed filter dock width in logical pixels.
-pub const MIN_FILTER_DOCK_WIDTH: f32 = 180.0;
-/// Maximum allowed filter dock width in logical pixels.
-pub const MAX_FILTER_DOCK_WIDTH: f32 = 800.0;
-/// Minimum allowed filter dock height in logical pixels.
-pub const MIN_FILTER_DOCK_HEIGHT: f32 = 100.0;
-/// Maximum allowed filter dock height in logical pixels.
-pub const MAX_FILTER_DOCK_HEIGHT: f32 = 700.0;
-
-/// Clamps filter dock width adjustment from `start_width + delta` to `[180.0, 800.0]`.
-#[inline]
-pub fn clamp_filter_dock_width(start_width: f32, delta: f32) -> f32 {
-    (start_width + delta).clamp(MIN_FILTER_DOCK_WIDTH, MAX_FILTER_DOCK_WIDTH)
-}
-
-/// Clamps filter dock height adjustment from `start_height + delta` to `[100.0, 700.0]`.
-#[inline]
-pub fn clamp_filter_dock_height(start_height: f32, delta: f32) -> f32 {
-    (start_height + delta).clamp(MIN_FILTER_DOCK_HEIGHT, MAX_FILTER_DOCK_HEIGHT)
-}
-
-/// Computes the signed resize delta (positive expands the dock, negative shrinks it)
-/// from pointer start and current coordinates for the given dock position.
-#[inline]
-pub fn compute_filter_dock_resize_delta(
-    position: FilterPanelPosition,
-    start_x: f32,
-    current_x: f32,
-    start_y: f32,
-    current_y: f32,
-) -> f32 {
-    match position {
-        // Dragging upwards decreases Y, expanding bottom dock height.
-        FilterPanelPosition::Bottom => start_y - current_y,
-        // Dragging rightwards increases X, expanding left dock width.
-        FilterPanelPosition::Left => current_x - start_x,
-        // Dragging leftwards decreases X, expanding right dock width.
-        FilterPanelPosition::Right => start_x - current_x,
-    }
-}
-
-/// Returns the default `(width, height)` preset dimensions for the filter dock.
-#[inline]
-pub fn default_filter_dock_size() -> (f32, f32) {
-    (DEFAULT_FILTER_DOCK_WIDTH, DEFAULT_FILTER_DOCK_HEIGHT)
-}
 
 /// Applies, toggles, or switches a non-regex facet filter rule for `tag` inside `tab`,
 /// always marking `tab.modified = true` and returning a status summary message.
@@ -115,8 +68,8 @@ impl LogAnalysisWorkspace {
     /// Toggles filter dock visibility between shown and hidden
     pub fn toggle_filter_dock(&mut self, cx: &mut Context<Self>) {
         self.clear_filter_drag_state_fields();
-        self.is_filter_dock_visible = !self.is_filter_dock_visible;
-        self.status_text = if self.is_filter_dock_visible {
+        let visible = self.filter_dock.toggle_visible();
+        self.status_text = if visible {
             "Filter Dock: Visible".into()
         } else {
             "Filter Dock: Hidden (Full Viewport)".into()
@@ -126,8 +79,8 @@ impl LogAnalysisWorkspace {
 
     /// Toggles forensic facets bar visibility
     pub fn toggle_facets_bar(&mut self, cx: &mut Context<Self>) {
-        self.is_facets_visible = !self.is_facets_visible;
-        self.status_text = if self.is_facets_visible {
+        let visible = self.filter_dock.toggle_facets();
+        self.status_text = if visible {
             "Forensic Facets Bar: Visible".into()
         } else {
             "Forensic Facets Bar: Hidden".into()
@@ -137,14 +90,7 @@ impl LogAnalysisWorkspace {
 
     /// Starts resizing the filter dock from mouse position
     pub fn start_resizing_filter_dock(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
-        self.is_resizing_filter_dock = true;
-        self.filter_dock_drag_start_pos = Some(pos);
-        self.filter_dock_drag_start_size =
-            if self.filter_panel_position == FilterPanelPosition::Bottom {
-                self.filter_dock_height
-            } else {
-                self.filter_dock_width
-            };
+        self.filter_dock.start_resize(pos);
         cx.notify();
     }
 
@@ -154,67 +100,28 @@ impl LogAnalysisWorkspace {
         current_pos: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_resizing_filter_dock {
-            return;
-        }
-        let Some(start_pos) = self.filter_dock_drag_start_pos else {
-            return;
-        };
-
-        let start_x: f32 = start_pos.x.into();
-        let current_x: f32 = current_pos.x.into();
-        let start_y: f32 = start_pos.y.into();
-        let current_y: f32 = current_pos.y.into();
-        let delta = compute_filter_dock_resize_delta(
-            self.filter_panel_position,
-            start_x,
-            current_x,
-            start_y,
-            current_y,
-        );
-
-        match self.filter_panel_position {
-            FilterPanelPosition::Bottom => {
-                let new_height = clamp_filter_dock_height(self.filter_dock_drag_start_size, delta);
-                if (self.filter_dock_height - new_height).abs() > 0.5 {
-                    self.filter_dock_height = new_height;
-                    cx.notify();
-                }
-            }
-            FilterPanelPosition::Left | FilterPanelPosition::Right => {
-                let new_width = clamp_filter_dock_width(self.filter_dock_drag_start_size, delta);
-                if (self.filter_dock_width - new_width).abs() > 0.5 {
-                    self.filter_dock_width = new_width;
-                    cx.notify();
-                }
-            }
+        if self.filter_dock.update_resize(current_pos) {
+            cx.notify();
         }
     }
 
     /// Finishes interactive filter dock resizing
     pub fn stop_resizing_filter_dock(&mut self, cx: &mut Context<Self>) {
-        if self.is_resizing_filter_dock {
-            self.is_resizing_filter_dock = false;
-            self.filter_dock_drag_start_pos = None;
+        if self.filter_dock.stop_resize() {
             cx.notify();
         }
     }
 
     /// Resets filter dock dimension to default preset
     pub fn reset_filter_dock_size(&mut self, cx: &mut Context<Self>) {
-        let (default_width, default_height) = default_filter_dock_size();
-        if self.filter_panel_position == FilterPanelPosition::Bottom {
-            self.filter_dock_height = default_height;
-        } else {
-            self.filter_dock_width = default_width;
-        }
+        self.filter_dock.reset_size();
         cx.notify();
     }
 
     /// Asynchronously samples the active buffer on a background thread to extract top 7 tags without blocking the UI.
     pub fn refresh_facet_tags_async(&mut self, cx: &mut Context<Self>) {
         let Some(source) = self.log_source.clone() else {
-            self.facet_tags.clear();
+            self.filter_dock.facet_tags.clear();
             cx.notify();
             return;
         };
@@ -235,7 +142,7 @@ impl LogAnalysisWorkspace {
                 let _ = this.update(&mut async_cx, |workspace, cx| {
                     if workspace.log_source.is_some() && workspace.primary_source_gen == source_gen
                     {
-                        workspace.facet_tags = computed;
+                        workspace.filter_dock.facet_tags = computed;
                         cx.notify();
                     }
                 });

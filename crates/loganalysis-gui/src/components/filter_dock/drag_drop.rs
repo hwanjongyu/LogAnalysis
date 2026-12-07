@@ -219,11 +219,11 @@ pub(super) fn has_blocking_filter_drag_overlay(workspace: &LogAnalysisWorkspace)
     has_blocking_filter_drag_overlay_flags(
         workspace.filter_edit_modal.is_open,
         workspace.is_overflow_menu_open,
-        workspace.is_command_palette_open,
+        workspace.command_palette.is_open,
         workspace.bookmarks.is_drawer_open,
         workspace.bookmarks.is_note_modal_open,
         workspace.adb.is_device_selector_open,
-        workspace.is_update_modal_open,
+        workspace.updater.is_modal_open,
     )
 }
 

@@ -361,7 +361,7 @@ pub fn render_status_bar(
                         .text_color(theme.text_muted)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_command_palette(cx);
-                            if this.is_command_palette_open {
+                            if this.command_palette.is_open {
                                 window.focus(&this.palette_input.read(cx).focus_handle);
                             }
                         }))
@@ -370,10 +370,10 @@ pub fn render_status_bar(
                 // Update-Available Pill (hidden when version is skipped)
                 .when_some(
                     if should_show_status_update_pill(
-                        &workspace.update_check_state,
-                        &workspace.update_settings,
+                        &workspace.updater.check_state,
+                        &workspace.updater.settings,
                     ) {
-                        match &workspace.update_check_state {
+                        match &workspace.updater.check_state {
                             UpdateCheckState::UpdateAvailable(info) => {
                                 Some(format_display_tag(&info.tag_name))
                             }

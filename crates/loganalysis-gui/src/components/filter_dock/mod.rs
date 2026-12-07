@@ -29,8 +29,8 @@ pub fn render_filter_dock_splitter(
     cx: &mut Context<LogAnalysisWorkspace>,
 ) -> impl IntoElement {
     let theme = workspace.theme;
-    let is_bottom_dock = workspace.filter_panel_position == FilterPanelPosition::Bottom;
-    let is_resizing = workspace.is_resizing_filter_dock;
+    let is_bottom_dock = workspace.filter_dock.position == FilterPanelPosition::Bottom;
+    let is_resizing = workspace.filter_dock.is_resizing;
 
     div()
         .id("filter-dock-splitter")
@@ -76,11 +76,11 @@ pub fn render_filter_dock(
     cx: &mut Context<LogAnalysisWorkspace>,
 ) -> impl IntoElement {
     let theme = workspace.theme;
-    let is_bottom_dock = workspace.filter_panel_position == FilterPanelPosition::Bottom;
-    let is_right_dock = workspace.filter_panel_position == FilterPanelPosition::Right;
-    let is_compact = is_compact_filter_row(is_bottom_dock, workspace.filter_dock_width);
-    let show_edit_btn = should_show_inline_edit_button(is_bottom_dock, workspace.filter_dock_width);
-    let slot_px = filter_row_slot_px(is_bottom_dock, workspace.filter_dock_width);
+    let is_bottom_dock = workspace.filter_dock.position == FilterPanelPosition::Bottom;
+    let is_right_dock = workspace.filter_dock.position == FilterPanelPosition::Right;
+    let is_compact = is_compact_filter_row(is_bottom_dock, workspace.filter_dock.width);
+    let show_edit_btn = should_show_inline_edit_button(is_bottom_dock, workspace.filter_dock.width);
+    let slot_px = filter_row_slot_px(is_bottom_dock, workspace.filter_dock.width);
     let is_internal_rule_drag =
         cx.has_active_drag() && workspace.dragging_filter_rule_index.is_some();
 
@@ -91,12 +91,12 @@ pub fn render_filter_dock(
         .flex_col()
         .overflow_hidden()
         .when(!is_bottom_dock, |s| {
-            s.w(px(workspace.filter_dock_width))
+            s.w(px(workspace.filter_dock.width))
                 .h_full()
                 .flex_shrink_0()
         })
         .when(is_bottom_dock, |s| {
-            s.w_full().h(px(workspace.filter_dock_height)).flex_shrink_0()
+            s.w_full().h(px(workspace.filter_dock.height)).flex_shrink_0()
         })
         // Bar 1 — Tab Bar (28px)
         .child(
@@ -387,8 +387,8 @@ pub fn render_filter_dock(
                         let scroll_bounds = event.bounds;
                         let scroll_offset = this.filter_rules_scroll_handle.offset();
                         let slot_px = filter_row_slot_px(
-                            this.filter_panel_position == FilterPanelPosition::Bottom,
-                            this.filter_dock_width,
+                            this.filter_dock.position == FilterPanelPosition::Bottom,
+                            this.filter_dock.width,
                         );
                         let children_count = this.filter_rules_scroll_handle.children_count();
                         let row_limit = rule_count.min(children_count);

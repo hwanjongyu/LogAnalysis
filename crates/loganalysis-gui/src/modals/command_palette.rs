@@ -398,7 +398,7 @@ pub fn render_command_palette(
     workspace: &LogAnalysisWorkspace,
     cx: &mut Context<LogAnalysisWorkspace>,
 ) -> Option<impl IntoElement> {
-    if !workspace.is_command_palette_open {
+    if !workspace.command_palette.is_open {
         return None;
     }
 
@@ -406,7 +406,8 @@ pub fn render_command_palette(
     let query = workspace.palette_input.read(cx).text().to_string();
     let commands = workspace.get_filtered_palette_commands(&query);
     let selected_idx = workspace
-        .palette_selected_index
+        .command_palette
+        .selected_index
         .min(commands.len().saturating_sub(1));
 
     let items_el = if commands.is_empty() {
@@ -556,10 +557,12 @@ pub fn render_command_palette(
                         } else if event.keystroke.key == "up" {
                             let query = this.palette_input.read(cx).text().to_string();
                             let matches_len = this.get_filtered_palette_commands(&query).len();
-                            if let Some(next) =
-                                step_list_selection(this.palette_selected_index, matches_len, false)
-                            {
-                                this.palette_selected_index = next;
+                            if let Some(next) = step_list_selection(
+                                this.command_palette.selected_index,
+                                matches_len,
+                                false,
+                            ) {
+                                this.command_palette.selected_index = next;
                                 this.palette_scroll_handle.scroll_to_item(next);
                                 cx.notify();
                             }
@@ -568,11 +571,11 @@ pub fn render_command_palette(
                             let query = this.palette_input.read(cx).text().to_string();
                             let matches = this.get_filtered_palette_commands(&query);
                             if let Some(next) = step_list_selection(
-                                this.palette_selected_index,
+                                this.command_palette.selected_index,
                                 matches.len(),
                                 true,
                             ) {
-                                this.palette_selected_index = next;
+                                this.command_palette.selected_index = next;
                                 this.palette_scroll_handle.scroll_to_item(next);
                                 cx.notify();
                             }

@@ -703,11 +703,12 @@ impl LogAnalysisWorkspace {
                                             }
 
                                             if super::should_auto_sample_facets(
-                                                workspace.has_auto_sampled_facets,
-                                                workspace.facet_tags.is_empty(),
+                                                workspace.filter_dock.has_auto_sampled_facets,
+                                                workspace.filter_dock.facet_tags.is_empty(),
                                                 new_total_len,
                                             ) {
-                                                workspace.has_auto_sampled_facets = true;
+                                                workspace.filter_dock.has_auto_sampled_facets =
+                                                    true;
                                                 workspace.refresh_facet_tags_async(cx);
                                             }
 

@@ -284,8 +284,8 @@ pub(super) fn render_filter_rule_slot(
     let is_regex = rule.regex;
     let style = resolve_filter_row_style(rule, theme);
     let slot_px = filter_row_slot_px(
-        workspace.filter_panel_position == FilterPanelPosition::Bottom,
-        workspace.filter_dock_width,
+        workspace.filter_dock.position == FilterPanelPosition::Bottom,
+        workspace.filter_dock.width,
     );
     let show_hover_actions = should_show_filter_row_hover_actions(
         workspace.hovered_filter_rule_id,

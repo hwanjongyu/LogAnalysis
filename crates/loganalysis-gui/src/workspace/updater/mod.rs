@@ -30,19 +30,14 @@ pub use model::{
 
 impl LogAnalysisWorkspace {
     fn apply_update_check_state(&mut self, new_state: UpdateCheckState) {
-        reconcile_dismissed_toast_tag(
-            &mut self.dismissed_update_toast_tag,
-            &new_state,
-            self.is_update_modal_open,
-        );
-        self.update_check_state = new_state;
+        self.updater.apply_check_state(new_state);
     }
 
     /// Loads `update_settings.json` asynchronously and performs a throttled silent startup check.
     pub fn load_update_settings_and_maybe_check_async(&mut self, cx: &mut Context<Self>) {
         let bg_executor = cx.background_executor().clone();
         let Some(settings_path) = update_settings_path() else {
-            self.update_settings_loaded = true;
+            self.updater.settings_loaded = true;
             return;
         };
 
@@ -55,24 +50,19 @@ impl LogAnalysisWorkspace {
             let mut next_check: Option<(u64, UpdateSettings)> = None;
 
             let _ = this.update(cx, |workspace, cx| {
-                let had_user_edits = workspace.update_settings_user_edit_gen > 0;
+                let had_user_edits = workspace.updater.settings_user_edit_gen > 0;
                 let live_cache_was_empty =
-                    workspace.update_settings.last_checked_epoch_secs.is_none()
-                        && workspace.update_settings.etag.is_none()
-                        && workspace.update_settings.cached_latest_release.is_none();
+                    workspace.updater.settings.last_checked_epoch_secs.is_none()
+                        && workspace.updater.settings.etag.is_none()
+                        && workspace.updater.settings.cached_latest_release.is_none();
                 let loaded_had_cache = loaded.last_checked_epoch_secs.is_some()
                     || loaded.etag.is_some()
                     || loaded.cached_latest_release.is_some();
 
-                merge_loaded_update_settings(
-                    &mut workspace.update_settings,
-                    loaded,
-                    workspace.update_settings_user_edit_gen,
-                );
-                workspace.update_settings_loaded = true;
+                workspace.updater.merge_loaded_settings(loaded);
 
-                if workspace.update_check_gen == 0 {
-                    if let Some(cached) = workspace.update_settings.cached_latest_release.clone() {
+                if workspace.updater.check_gen == 0 {
+                    if let Some(cached) = workspace.updater.settings.cached_latest_release.clone() {
                         if is_newer_version(&cached.tag_name, env!("CARGO_PKG_VERSION")) {
                             workspace.apply_update_check_state(UpdateCheckState::UpdateAvailable(
                                 cached,
@@ -80,9 +70,9 @@ impl LogAnalysisWorkspace {
                         }
                     }
 
-                    if should_run_auto_check(&workspace.update_settings, now_secs) {
-                        let check_gen = next_update_check_gen(&mut workspace.update_check_gen);
-                        next_check = Some((check_gen, workspace.update_settings.clone()));
+                    if should_run_auto_check(&workspace.updater.settings, now_secs) {
+                        let check_gen = workspace.updater.next_check_gen();
+                        next_check = Some((check_gen, workspace.updater.settings.clone()));
                     }
                 }
 
@@ -109,13 +99,13 @@ impl LogAnalysisWorkspace {
                 .await;
 
             let _ = this.update(cx, |workspace, cx| {
-                if !is_update_check_current(workspace.update_check_gen, check_gen) {
+                if !is_update_check_current(workspace.updater.check_gen, check_gen) {
                     return;
                 }
                 match check_result {
                     Ok((outcome_settings, new_state)) => {
                         merge_check_outcome_into_settings(
-                            &mut workspace.update_settings,
+                            &mut workspace.updater.settings,
                             outcome_settings,
                         );
                         workspace.apply_update_check_state(new_state);
@@ -137,12 +127,12 @@ impl LogAnalysisWorkspace {
 
     /// Triggers an immediate manual update check, bypassing the 24-hour throttle.
     pub fn check_for_updates_manual(&mut self, cx: &mut Context<Self>) {
-        if !should_start_manual_update_check(&self.update_check_state) {
+        if !should_start_manual_update_check(&self.updater.check_state) {
             cx.notify();
             return;
         }
-        let check_gen = next_update_check_gen(&mut self.update_check_gen);
-        let settings_snapshot = self.update_settings.clone();
+        let check_gen = self.updater.next_check_gen();
+        let settings_snapshot = self.updater.settings.clone();
         self.apply_update_check_state(UpdateCheckState::Checking);
         cx.notify();
 
@@ -160,13 +150,13 @@ impl LogAnalysisWorkspace {
                 .await;
 
             let _ = this.update(cx, |workspace, cx| {
-                if !is_update_check_current(workspace.update_check_gen, check_gen) {
+                if !is_update_check_current(workspace.updater.check_gen, check_gen) {
                     return;
                 }
                 match check_result {
                     Ok((outcome_settings, new_state)) => {
                         merge_check_outcome_into_settings(
-                            &mut workspace.update_settings,
+                            &mut workspace.updater.settings,
                             outcome_settings,
                         );
                         workspace.apply_update_check_state(new_state);
@@ -190,7 +180,7 @@ impl LogAnalysisWorkspace {
     fn prepare_update_modal_open(&mut self, cx: &mut Context<Self>) {
         self.is_overflow_menu_open = false;
         self.adb.is_device_selector_open = false;
-        self.is_command_palette_open = false;
+        self.command_palette.close();
         self.bookmarks.is_drawer_open = false;
         self.bookmarks.is_note_modal_open = false;
         self.dismiss_tab_rename_modal_if_open();
@@ -198,10 +188,7 @@ impl LogAnalysisWorkspace {
             self.close_filter_modal(cx);
         }
         self.input_focus = InputFocusTarget::None;
-        self.is_update_modal_open = true;
-        if let UpdateCheckState::UpdateAvailable(info) = &self.update_check_state {
-            self.dismissed_update_toast_tag = Some(info.tag_name.clone());
-        }
+        self.updater.open_modal();
         self.update_notes_scroll_handle
             .set_offset(point(px(0.0), px(0.0)));
     }
@@ -209,7 +196,7 @@ impl LogAnalysisWorkspace {
     /// Opens the Software Update modal, dismissing mutually exclusive popovers/modals.
     pub fn open_update_modal(&mut self, cx: &mut Context<Self>) {
         self.prepare_update_modal_open(cx);
-        if matches!(self.update_check_state, UpdateCheckState::Idle) {
+        if matches!(self.updater.check_state, UpdateCheckState::Idle) {
             self.check_for_updates_manual(cx);
         } else {
             cx.notify();
@@ -224,11 +211,7 @@ impl LogAnalysisWorkspace {
 
     /// Closes the Software Update modal.
     pub fn close_update_modal(&mut self, cx: &mut Context<Self>) {
-        if self.is_update_modal_open {
-            self.is_update_modal_open = false;
-            if let UpdateCheckState::UpdateAvailable(info) = &self.update_check_state {
-                self.dismissed_update_toast_tag = Some(info.tag_name.clone());
-            }
+        if self.updater.close_modal() {
             cx.notify();
         }
     }
@@ -236,21 +219,14 @@ impl LogAnalysisWorkspace {
     /// Dismisses the floating bottom-right update toast for the currently available
     /// release version for the remainder of the session.
     pub fn dismiss_update_toast(&mut self, cx: &mut Context<Self>) {
-        let tag = match &self.update_check_state {
-            UpdateCheckState::UpdateAvailable(info) => Some(info.tag_name.clone()),
-            _ => None,
-        };
-        if let Some(tag) = tag {
-            self.dismissed_update_toast_tag = Some(tag);
+        if self.updater.dismiss_toast() {
             cx.notify();
         }
     }
 
     /// Toggles automatic startup update checks and persists `update_settings.json` asynchronously.
     pub fn toggle_auto_check_updates(&mut self, cx: &mut Context<Self>) {
-        self.update_settings.auto_check_updates = !self.update_settings.auto_check_updates;
-        self.update_settings_user_edit_gen = self.update_settings_user_edit_gen.wrapping_add(1);
-        let enabled = self.update_settings.auto_check_updates;
+        let enabled = self.updater.toggle_auto_check();
         self.status_text = if enabled {
             "Auto-check for updates on startup: ON".into()
         } else {
@@ -262,33 +238,26 @@ impl LogAnalysisWorkspace {
 
     /// Marks the currently available release version as skipped and persists the preference.
     pub fn skip_available_update_version(&mut self, cx: &mut Context<Self>) {
-        let tag = match &self.update_check_state {
-            UpdateCheckState::UpdateAvailable(info) => Some(info.tag_name.clone()),
-            _ => None,
-        };
-        let Some(tag) = tag else {
+        let Some(tag) = self.updater.skip_available_version() else {
             return;
         };
-        self.update_settings.skipped_version = Some(tag.clone());
-        self.update_settings_user_edit_gen = self.update_settings_user_edit_gen.wrapping_add(1);
-        self.dismissed_update_toast_tag = None;
         let display = format_display_tag(&tag);
         self.status_text = format!("Skipped update notification for {display}").into();
         self.persist_update_settings_async(cx);
-        self.is_update_modal_open = false;
         cx.notify();
     }
 
     /// Validates the release URL against the strict GitHub allowlist and opens it in the OS browser.
     pub fn open_verified_release_page(&mut self, cx: &mut Context<Self>) {
-        let candidate_url = match &self.update_check_state {
+        let candidate_url = match &self.updater.check_state {
             UpdateCheckState::UpdateAvailable(info) => Some(info.html_url.clone()),
             UpdateCheckState::UpToDate {
                 release: Some(info),
                 ..
             } => Some(info.html_url.clone()),
             _ => self
-                .update_settings
+                .updater
+                .settings
                 .cached_latest_release
                 .as_ref()
                 .map(|r| r.html_url.clone()),
@@ -331,7 +300,7 @@ impl LogAnalysisWorkspace {
         let Some(path) = update_settings_path() else {
             return;
         };
-        let snapshot = self.update_settings.clone();
+        let snapshot = self.updater.settings.clone();
         let (_slot, save_gen) = global_update_settings_save_registry().next_generation_for(&path);
         let bg_executor = cx.background_executor().clone();
         bg_executor

@@ -656,8 +656,8 @@ pub fn render_unified_header(
                 // Conditional Update Available Badge (btn-toolbar-update)
                 .when_some(
                     resolve_toolbar_update_badge_tag(
-                        &workspace.update_check_state,
-                        &workspace.update_settings,
+                        &workspace.updater.check_state,
+                        &workspace.updater.settings,
                         workspace.is_zen_mode,
                     ),
                     |parent, tag| {
@@ -864,7 +864,7 @@ pub fn render_overflow_menu(
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_primary)
-                            .child(workspace.filter_panel_position.menu_label()),
+                            .child(workspace.filter_dock.position.menu_label()),
                     )
                     .child(render_kbd_badge("Ctrl+Shift+L", theme)),
             )
@@ -918,7 +918,7 @@ pub fn render_overflow_menu(
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_primary)
-                            .child(if workspace.is_line_detail_open {
+                            .child(if workspace.line_detail.is_open {
                                 "Line Detail: On"
                             } else {
                                 "Line Detail: Off"

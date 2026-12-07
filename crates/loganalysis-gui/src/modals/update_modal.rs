@@ -145,14 +145,14 @@ pub fn render_update_modal(
     workspace: &LogAnalysisWorkspace,
     cx: &mut Context<LogAnalysisWorkspace>,
 ) -> Option<impl IntoElement> {
-    if !workspace.is_update_modal_open {
+    if !workspace.updater.is_modal_open {
         return None;
     }
 
     let theme = workspace.theme;
     let vm = build_update_modal_view_model(
-        &workspace.update_check_state,
-        &workspace.update_settings,
+        &workspace.updater.check_state,
+        &workspace.updater.settings,
         env!("CARGO_PKG_VERSION"),
         theme,
     );
@@ -347,7 +347,7 @@ pub fn render_update_modal(
                             })
                             .when(
                                 matches!(
-                                    workspace.update_check_state,
+                                    workspace.updater.check_state,
                                     UpdateCheckState::UpToDate { .. }
                                 ),
                                 |parent| {

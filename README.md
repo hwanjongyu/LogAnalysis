@@ -3,7 +3,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.80+-orange.svg)](https://www.rust-lang.org/)
 [![UI: GPUI](https://img.shields.io/badge/UI-GPUI%20(Zed)-blueviolet.svg)](https://gpui.rs/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests: Passing](https://img.shields.io/badge/Tests-554%2F554%20Passing-brightgreen.svg)](#running-tests)
+[![Tests: Passing](https://img.shields.io/badge/Tests-594%2F594%20Passing-brightgreen.svg)](#running-tests)
 
 **LogAnalysis** is a surgical, ultra-fast desktop log analysis and real-time Android `adb logcat` exploration tool. Inspired by the classic [TextAnalysisTool](https://textanalysistool.github.io/) and evolved from [loganalysis_gui](https://github.com/hwanjongyu/loganalysis_gui), it is re-engineered from the ground up in **pure Rust** using Zed Industries' GPU-accelerated **GPUI** framework.
 
@@ -91,7 +91,7 @@ loganalysis/
             ├── theme.rs                  # Light & Dark elevation themes + tag/severity colors
             ├── types.rs                  # Shared state snapshot & panel position types
             ├── components/               # log_view/, filter_dock/, titlebar, toolbar, find_bar, status_bar, text_input, etc.
-            ├── controllers/              # Headless ADB, bookmark, search, and split-view controllers
+            ├── controllers/              # Headless ADB, bookmark, command-palette, filter-dock, line-detail, search, split-view, and updater controllers
             ├── modals/                   # filter_edit_modal.rs, command_palette.rs, bookmark_drawer.rs, note_edit_modal.rs, tab_rename_modal.rs, update_modal.rs
             └── workspace/                # LogAnalysisWorkspace handlers, persistence.rs, updater/ (mod.rs, model.rs, client.rs), filters.rs, etc.
 ```
@@ -141,7 +141,7 @@ loganalysis [OPTIONS] [--] [FILE...]
 
 ### Running Tests
 
-Run the full deterministic workspace unit, integration, seeded `SplitMix64` property (`property_fuzz_tests.rs`, `updater::model::tests`), and local mock-HTTP updater (`updater::client::tests`) test suites across `loganalysis-core` (`290` tests) and `loganalysis-gui` (`264` tests; `554/554` total passing):
+Run the full deterministic workspace unit, integration, seeded `SplitMix64` property (`property_fuzz_tests.rs`, `updater::model::tests`), and local mock-HTTP updater (`updater::client::tests`) test suites across `loganalysis-core` (`290` tests) and `loganalysis-gui` (`304` tests; `594/594` total passing):
 
 ```bash
 cargo test --workspace
@@ -153,43 +153,47 @@ cargo test --workspace
 
 | Category | Shortcut | Action |
 | :--- | :--- | :--- |
-| **File & Merge** | `Ctrl + O` | Open Log File |
+| **File & Merge** | `Ctrl + O` / `Cmd + O` | Open Log File |
 | | `Ctrl + Shift + M` / `Cmd + Shift + M` | Open & Chronologically Merge Multiple Log Files |
-| **Search & Copy** | `Ctrl + F` | Open / Toggle Find Bar |
+| **Search & Selection** | `Ctrl + F` / `Cmd + F` | Open / Toggle Find Bar |
 | | `F3` / `Shift + F3` | Find Next / Previous Match |
-| | `Ctrl + C` | Copy Selected Line to Clipboard |
-| **Filter Rules & Profiles** | `Ctrl + H` | Toggle "Filtered Only" vs "All Lines" |
-| | `Ctrl + Shift + F` | Add New Filter Rule |
-| | `Ctrl + S` | Save Filter Profile (prompts Save As if unsaved) |
-| | `Ctrl + Shift + S` | Save Filter Profile As... |
-| | `Ctrl + Shift + O` | Load Filter Profile (JSON) |
-| | `Ctrl + T` | Add New Filter Tab |
-| | `Ctrl + D` | Delete Current Filter Tab |
-| | `Ctrl + R` | Rename Current Filter Tab |
+| | `Ctrl + A` / `Cmd + A` | Select All Log Lines |
+| | `Ctrl + C` / `Cmd + C` | Copy Selected Line(s) to Clipboard |
+| **Filter Rules & Profiles** | `Ctrl + H` / `Cmd + H` | Toggle "Filtered Only" vs "All Lines" |
+| | `Ctrl + Shift + F` / `Cmd + Shift + F` | Add New Filter Rule |
+| | `Ctrl + S` / `Cmd + S` | Save Filter Profile (prompts Save As if unsaved) |
+| | `Ctrl + Shift + S` / `Cmd + Shift + S` | Save Filter Profile As... |
+| | `Ctrl + Shift + O` / `Cmd + Shift + O` | Load Filter Profile (JSON) |
+| | `Ctrl + T` / `Cmd + T` | Add New Filter Tab |
+| | `Ctrl + D` / `Cmd + D` | Delete Current Filter Tab |
+| | `Ctrl + R` / `Cmd + R` | Rename Current Filter Tab |
 | **ADB & Logs** | `Ctrl + Shift + R` / `Cmd + Shift + R` | Start / Stop Live ADB Logcat Stream |
 | | `Ctrl + Space` | Pause / Resume Live ADB Streaming |
 | | `Ctrl + Shift + A` / `Cmd + Shift + A` | Toggle Live ADB Auto-Scroll |
 | | `Ctrl + End` / `Cmd + Down` | Jump to Latest Log Line |
-| | `Ctrl + K` | Clear Loaded Logs |
+| | `Ctrl + K` / `Cmd + K` | Clear Loaded Logs |
 | **Bookmarks** | `F2` / `Ctrl + F2` | Toggle Bookmark on Selected Line |
 | | `Shift + F2` / `Alt + F2` | Jump to Previous / Next Bookmark |
 | | `Ctrl + B` / `Cmd + B` | Toggle Bookmark Drawer |
 | | `Alt + Enter` | Edit Bookmark Triage Note |
 | **Views & Layout** | `Ctrl + P` / `Cmd + P` / `Ctrl + Shift + P` / `Cmd + Shift + P` | Toggle Command Palette |
 | | `Ctrl + J` / `Cmd + J` | Toggle Filter Dock Visibility |
-| | `Ctrl + Shift + L` | Toggle Filter Dock Position (Bottom / Left / Right) |
+| | `Ctrl + Shift + L` / `Cmd + Shift + L` | Toggle Filter Dock Position (Bottom / Left / Right) |
 | | `Alt + F` | Toggle Forensic Facets Bar |
+| | `Ctrl + Shift + D` / `Cmd + Shift + D` | Toggle Line Detail Inspector |
 | | `Ctrl + Shift + T` / `Cmd + Shift + T` | Toggle Throughput EPS Timeline Ribbon |
 | | `F11` / `Ctrl + Shift + Z` / `Cmd + Shift + Z` | Toggle Zen Focus Mode |
 | | `Ctrl + \` / `Cmd + \` | Toggle Dual-Pane Split View |
-| | `Ctrl + Alt + \` | Toggle Split Orientation (Side-by-Side / Stacked) |
-| | `Ctrl + Alt + S` | Toggle Timestamp-Synced Lockstep Scrolling |
+| | `Ctrl + Alt + \` / `Cmd + Alt + \` | Toggle Split Orientation (Side-by-Side / Stacked) |
+| | `Ctrl + Alt + S` / `Cmd + Alt + S` | Toggle Timestamp-Synced Lockstep Scrolling |
 | | `Ctrl + G` / `Cmd + G` | Toggle Structured Column Grid View |
 | | `Alt + Z` | Toggle Full-Line Horizontal Display |
 | | `Ctrl + U` / `Cmd + U` / `F10` | Toggle Light / Dark Theme |
-| **Zoom** | `Ctrl + =` / `Ctrl + +` | Zoom Font In |
-| | `Ctrl + -` | Zoom Font Out |
+| **Zoom** | `Ctrl + =` / `Cmd + =` / `Ctrl + +` / `Cmd + +` | Zoom Font In |
+| | `Ctrl + -` / `Cmd + -` | Zoom Font Out |
 | | `Ctrl + 0` / `Cmd + 0` | Reset Font Size to 12px |
+| **Updates** | Command Palette (`App: Check for Updates...`) / Toolbar & Status Bar Badges | Open Software Update Modal & Check GitHub Releases |
+| | Command Palette (`App: Toggle Auto-Check for Updates`) | Toggle Automatic Startup Update Checks |
 
 ---
 

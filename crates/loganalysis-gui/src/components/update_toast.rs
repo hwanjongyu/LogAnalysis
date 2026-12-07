@@ -80,9 +80,9 @@ pub fn render_update_toast(
     cx: &mut Context<LogAnalysisWorkspace>,
 ) -> Option<impl IntoElement> {
     let vm = build_update_toast_view_model(
-        &workspace.update_check_state,
-        &workspace.update_settings,
-        workspace.dismissed_update_toast_tag.as_deref(),
+        &workspace.updater.check_state,
+        &workspace.updater.settings,
+        workspace.updater.dismissed_toast_tag.as_deref(),
         workspace.is_zen_mode,
         workspace.has_blocking_modal_open(),
         workspace.bookmarks.is_drawer_open,

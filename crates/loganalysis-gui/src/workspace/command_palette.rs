@@ -5,7 +5,7 @@ use crate::types::InputFocusTarget;
 
 impl LogAnalysisWorkspace {
     pub fn toggle_command_palette(&mut self, cx: &mut Context<Self>) {
-        if self.is_command_palette_open {
+        if self.command_palette.is_open {
             self.close_command_palette(cx);
         } else {
             self.open_command_palette(cx);
@@ -21,9 +21,8 @@ impl LogAnalysisWorkspace {
         self.bookmarks.is_note_modal_open = false;
         self.bookmarks.note_editing_source_idx = None;
         self.dismiss_tab_rename_modal_if_open();
-        self.is_update_modal_open = false;
-        self.is_command_palette_open = true;
-        self.palette_selected_index = 0;
+        self.updater.is_modal_open = false;
+        self.command_palette.open();
         self.palette_scroll_handle.scroll_to_item(0);
         self.palette_input.update(cx, |input, cx| {
             input.clear(cx);
@@ -33,7 +32,7 @@ impl LogAnalysisWorkspace {
     }
 
     pub fn close_command_palette(&mut self, cx: &mut Context<Self>) {
-        self.is_command_palette_open = false;
+        self.command_palette.close();
         if self.input_focus == InputFocusTarget::CommandPalette {
             self.input_focus = InputFocusTarget::None;
         }
@@ -65,7 +64,7 @@ impl LogAnalysisWorkspace {
     pub fn submit_command_palette(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let query = self.palette_input.read(cx).text().to_string();
         let matches = self.get_filtered_palette_commands(&query);
-        if let Some(cmd) = matches.get(self.palette_selected_index) {
+        if let Some(cmd) = matches.get(self.command_palette.selected_index) {
             let id = cmd.id;
             self.execute_palette_command(id, window, cx);
         } else {

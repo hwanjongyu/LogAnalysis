@@ -100,12 +100,12 @@ pub fn render_facets_bar(
     workspace: &LogAnalysisWorkspace,
     cx: &mut Context<LogAnalysisWorkspace>,
 ) -> Option<impl IntoElement> {
-    if !workspace.is_facets_visible || workspace.log_source.is_none() {
+    if !workspace.filter_dock.is_facets_visible || workspace.log_source.is_none() {
         return None;
     }
 
     let theme = workspace.theme;
-    let facets = workspace.facet_tags.as_slice();
+    let facets = workspace.filter_dock.facet_tags.as_slice();
     let active_tab_filters = workspace
         .filter_tabs
         .get(workspace.active_tab_index)

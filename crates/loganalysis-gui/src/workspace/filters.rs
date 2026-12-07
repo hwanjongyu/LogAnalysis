@@ -569,11 +569,11 @@ impl LogAnalysisWorkspace {
         self.clear_filter_drag_state_fields();
         self.is_overflow_menu_open = false;
         self.adb.is_device_selector_open = false;
-        self.is_command_palette_open = false;
+        self.command_palette.close();
         self.bookmarks.is_note_modal_open = false;
         self.bookmarks.note_editing_source_idx = None;
         self.dismiss_tab_rename_modal_if_open();
-        self.is_update_modal_open = false;
+        self.updater.is_modal_open = false;
         self.modal_pattern_input.update(cx, |input, cx| {
             input.clear(cx);
         });
@@ -599,11 +599,11 @@ impl LogAnalysisWorkspace {
         self.clear_filter_drag_state(cx);
         self.is_overflow_menu_open = false;
         self.adb.is_device_selector_open = false;
-        self.is_command_palette_open = false;
+        self.command_palette.close();
         self.bookmarks.is_note_modal_open = false;
         self.bookmarks.note_editing_source_idx = None;
         self.dismiss_tab_rename_modal_if_open();
-        self.is_update_modal_open = false;
+        self.updater.is_modal_open = false;
         if let Some(tab) = self.filter_tabs.get(self.active_tab_index) {
             if let Some(rule) = tab.filters.get(rule_idx) {
                 let pattern = rule.text.clone();
@@ -1001,10 +1001,10 @@ impl LogAnalysisWorkspace {
         self.clear_filter_drag_state_fields();
         self.is_overflow_menu_open = false;
         self.adb.is_device_selector_open = false;
-        self.is_command_palette_open = false;
+        self.command_palette.close();
         self.bookmarks.is_note_modal_open = false;
         self.bookmarks.note_editing_source_idx = None;
-        self.is_update_modal_open = false;
+        self.updater.is_modal_open = false;
         if self.filter_edit_modal.is_open {
             self.close_filter_modal(cx);
         }

@@ -167,7 +167,7 @@ pub(super) fn render_line_detail_splitter(
     cx: &mut Context<LogAnalysisWorkspace>,
 ) -> impl IntoElement {
     let theme = workspace.theme;
-    let is_resizing = workspace.is_resizing_line_detail;
+    let is_resizing = workspace.line_detail.is_resizing;
 
     div()
         .id("line-detail-splitter")
@@ -209,10 +209,10 @@ pub(super) fn render_line_detail_panel(
     });
 
     let formatted_opt = active_opt.as_ref().map(|active| {
-        if let Some((cached_key, cached_val)) = &workspace.cached_line_detail {
+        if let Some((cached_key, cached_val)) = &workspace.line_detail.cached {
             if cached_key.is_secondary == active.is_secondary_pane
                 && cached_key.abs_source_idx == active.abs_source_idx
-                && cached_key.pretty_json == workspace.is_line_detail_json_pretty
+                && cached_key.pretty_json == workspace.line_detail.is_json_pretty
                 && cached_key.line_len == active.line_text.len()
             {
                 return cached_val.clone();
@@ -220,7 +220,7 @@ pub(super) fn render_line_detail_panel(
         }
         format_line_detail_text(
             active.line_text.as_ref(),
-            workspace.is_line_detail_json_pretty,
+            workspace.line_detail.is_json_pretty,
             LINE_DETAIL_RENDER_MAX_BYTES,
         )
     });
@@ -238,7 +238,7 @@ pub(super) fn render_line_detail_panel(
     };
 
     let has_json = formatted_opt.as_ref().is_some_and(|f| f.has_json);
-    let is_json_pretty = workspace.is_line_detail_json_pretty;
+    let is_json_pretty = workspace.line_detail.is_json_pretty;
 
     let header_el = div()
         .id("line-detail-header")
@@ -484,7 +484,7 @@ pub(super) fn render_line_detail_panel(
     div()
         .id("line-detail-panel")
         .w_full()
-        .h(px(workspace.line_detail_height))
+        .h(px(workspace.line_detail.height))
         .max_h(relative(0.55))
         .flex_shrink_0()
         .bg(theme.bg_panel)

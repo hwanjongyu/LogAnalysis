@@ -174,7 +174,7 @@ impl Render for LogAnalysisWorkspace {
         {
             self.clear_filter_drag_state_fields();
         }
-        if self.is_line_detail_open {
+        if self.line_detail.is_open {
             self.ensure_line_detail_cache();
         }
 
@@ -228,11 +228,11 @@ impl Render for LogAnalysisWorkspace {
             if self.input_focus == InputFocusTarget::TabRename && !tab_rename_input_focused {
                 window.focus(&self.tab_rename_input.read(cx).focus_handle);
             }
-        } else if self.is_command_palette_open {
+        } else if self.command_palette.is_open {
             if !palette_input_focused {
                 window.focus(&self.palette_input.read(cx).focus_handle);
             }
-        } else if self.is_update_modal_open {
+        } else if self.updater.is_modal_open {
             if !self.focus_handle.is_focused(window) {
                 window.focus(&self.focus_handle);
             }
@@ -240,7 +240,7 @@ impl Render for LogAnalysisWorkspace {
             let non_modal_target = resolve_non_modal_focus_target(
                 self.input_focus,
                 self.search_ctrl.is_visible,
-                workspace_shows_filter_dock(self.is_zen_mode, self.is_filter_dock_visible),
+                workspace_shows_filter_dock(self.is_zen_mode, self.filter_dock.is_visible),
             );
             match non_modal_target {
                 InputFocusTarget::SearchBar => {
@@ -288,15 +288,15 @@ impl Render for LogAnalysisWorkspace {
         let resize_borders = render_window_resize_borders(is_csd, window, cx);
 
         let content_area =
-            if workspace_shows_filter_dock(self.is_zen_mode, self.is_filter_dock_visible) {
-                match self.filter_panel_position {
+            if workspace_shows_filter_dock(self.is_zen_mode, self.filter_dock.is_visible) {
+                match self.filter_dock.position {
                     FilterPanelPosition::Left => div()
                         .flex_1()
                         .h_full()
                         .flex()
                         .flex_row()
                         .overflow_hidden()
-                        .when(self.is_resizing_filter_dock, |s| s.cursor_col_resize())
+                        .when(self.filter_dock.is_resizing, |s| s.cursor_col_resize())
                         .child(filter_panel_el)
                         .child(filter_splitter_el)
                         .child(log_viewport_el),
@@ -306,7 +306,7 @@ impl Render for LogAnalysisWorkspace {
                         .flex()
                         .flex_row()
                         .overflow_hidden()
-                        .when(self.is_resizing_filter_dock, |s| s.cursor_col_resize())
+                        .when(self.filter_dock.is_resizing, |s| s.cursor_col_resize())
                         .child(log_viewport_el)
                         .child(filter_splitter_el)
                         .child(filter_panel_el),
@@ -316,7 +316,7 @@ impl Render for LogAnalysisWorkspace {
                         .flex()
                         .flex_col()
                         .overflow_hidden()
-                        .when(self.is_resizing_filter_dock, |s| s.cursor_row_resize())
+                        .when(self.filter_dock.is_resizing, |s| s.cursor_row_resize())
                         .child(log_viewport_el)
                         .child(filter_splitter_el)
                         .child(filter_panel_el),
@@ -344,13 +344,13 @@ impl Render for LogAnalysisWorkspace {
         div()
             .id("workspace-container")
             .track_focus(&self.focus_handle)
-            .when(self.is_resizing_line_detail, |s| s.cursor_row_resize())
+            .when(self.line_detail.is_resizing, |s| s.cursor_row_resize())
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if event.dragging() {
-                    if this.is_resizing_filter_dock {
+                    if this.filter_dock.is_resizing {
                         this.update_resizing_filter_dock(event.position, cx);
                     }
-                    if this.is_resizing_line_detail {
+                    if this.line_detail.is_resizing {
                         this.update_resizing_line_detail(event.position, cx);
                     }
                     if this.is_dragging_scrollbar {
@@ -375,10 +375,10 @@ impl Render for LogAnalysisWorkspace {
                         }
                         this.clear_filter_drag_state(cx);
                     }
-                    if this.is_resizing_filter_dock {
+                    if this.filter_dock.is_resizing {
                         this.stop_resizing_filter_dock(cx);
                     }
-                    if this.is_resizing_line_detail {
+                    if this.line_detail.is_resizing {
                         this.stop_resizing_line_detail(cx);
                     }
                     if this.clear_scrollbar_drag_flags() {
@@ -389,10 +389,10 @@ impl Render for LogAnalysisWorkspace {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
-                    if this.is_resizing_filter_dock {
+                    if this.filter_dock.is_resizing {
                         this.stop_resizing_filter_dock(cx);
                     }
-                    if this.is_resizing_line_detail {
+                    if this.line_detail.is_resizing {
                         this.stop_resizing_line_detail(cx);
                     }
                     if this.clear_scrollbar_drag_flags() {
@@ -404,10 +404,10 @@ impl Render for LogAnalysisWorkspace {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
-                    if this.is_resizing_filter_dock {
+                    if this.filter_dock.is_resizing {
                         this.stop_resizing_filter_dock(cx);
                     }
-                    if this.is_resizing_line_detail {
+                    if this.line_detail.is_resizing {
                         this.stop_resizing_line_detail(cx);
                     }
                     if this.clear_scrollbar_drag_flags() {
@@ -624,12 +624,12 @@ impl Render for LogAnalysisWorkspace {
                 if this.filter_edit_modal.is_open
                     || this.bookmarks.is_note_modal_open
                     || this.is_tab_rename_modal_open
-                    || this.is_update_modal_open
+                    || this.updater.is_modal_open
                 {
                     return;
                 }
                 this.toggle_command_palette(cx);
-                if this.is_command_palette_open {
+                if this.command_palette.is_open {
                     window.focus(&this.palette_input.read(cx).focus_handle);
                 }
             }))
