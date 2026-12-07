@@ -973,6 +973,16 @@ fn test_overflow_menu_state_and_escape_priority() {
     );
     assert_eq!(
         determine_escape_action(EscapeContext {
+            is_command_palette_open: true,
+            is_bookmark_drawer_open: true,
+            is_line_detail_open: true,
+            has_selection: selection.selected_row.is_some(),
+            ..Default::default()
+        }),
+        EscapeAction::CloseCommandPalette
+    );
+    assert_eq!(
+        determine_escape_action(EscapeContext {
             is_bookmark_drawer_open: true,
             is_line_detail_open: true,
             has_selection: selection.selected_row.is_some(),
@@ -1732,9 +1742,9 @@ fn test_escape_priority_with_controllers() {
             is_line_detail_open,
             &selection
         ),
-        EscapeAction::CloseBookmarkDrawer
+        EscapeAction::CloseCommandPalette
     );
-    bookmarks.close_drawer();
+    is_command_palette_open = false;
 
     assert_eq!(
         eval(
@@ -1748,9 +1758,9 @@ fn test_escape_priority_with_controllers() {
             is_line_detail_open,
             &selection
         ),
-        EscapeAction::CloseCommandPalette
+        EscapeAction::CloseBookmarkDrawer
     );
-    is_command_palette_open = false;
+    bookmarks.close_drawer();
 
     assert_eq!(
         eval(

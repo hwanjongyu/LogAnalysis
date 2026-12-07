@@ -795,13 +795,15 @@ impl Render for LogAnalysisWorkspace {
             .when(workspace_shows_status_bar(self.is_zen_mode), |s| {
                 s.child(status_bar_el)
             })
+            // Bottom-to-top paint order mirrors the reverse z-order in
+            // `determine_escape_action` and `resolve_modal_key_layer` (`[INV-18]`).
             .children(update_toast_el)
-            .children(modal_el)
-            .children(palette_el)
             .children(bookmark_drawer_el)
-            .children(note_modal_el)
-            .children(tab_rename_modal_el)
+            .children(palette_el)
             .children(update_modal_el)
+            .children(tab_rename_modal_el)
+            .children(note_modal_el)
+            .children(modal_el)
             .children(resize_borders)
     }
 }

@@ -184,7 +184,7 @@ pub struct LogAnalysisWorkspace {
 /// Priority action to execute when Escape key is pressed in the application,
 /// evaluated in strict reverse z-order:
 /// 1. Floating ephemeral menus (Overflow menu -> ADB device selector)
-/// 2. Modals and drawers (Filter modal -> Note modal -> Tab rename modal -> Update modal -> Bookmark drawer -> Command palette)
+/// 2. Modals and drawers (Filter modal -> Note modal -> Tab rename modal -> Update modal -> Command palette -> Bookmark drawer)
 /// 3. Collapsible bottom inspector (Line Detail)
 /// 4. Active log row selection (Primary / Secondary)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,10 +231,10 @@ pub fn determine_escape_action(ctx: EscapeContext) -> EscapeAction {
         EscapeAction::CloseTabRenameModal
     } else if ctx.is_update_modal_open {
         EscapeAction::CloseUpdateModal
-    } else if ctx.is_bookmark_drawer_open {
-        EscapeAction::CloseBookmarkDrawer
     } else if ctx.is_command_palette_open {
         EscapeAction::CloseCommandPalette
+    } else if ctx.is_bookmark_drawer_open {
+        EscapeAction::CloseBookmarkDrawer
     } else if ctx.is_line_detail_open {
         EscapeAction::CloseLineDetail
     } else if ctx.has_selection {
@@ -2802,6 +2802,80 @@ mod tests {
         assert_eq!(
             resolve_modal_key_layer(true, true, true, true, true, true),
             ModalKeyLayer::FilterEditModal
+        );
+    }
+
+    #[test]
+    fn test_determine_escape_action_and_modal_key_layer_parity() {
+        use super::{
+            determine_escape_action, resolve_modal_key_layer, EscapeAction, EscapeContext,
+            ModalKeyLayer,
+        };
+
+        for filter_open in [false, true] {
+            for note_open in [false, true] {
+                for tab_rename_open in [false, true] {
+                    for update_open in [false, true] {
+                        for palette_open in [false, true] {
+                            for drawer_open in [false, true] {
+                                let layer = resolve_modal_key_layer(
+                                    filter_open,
+                                    note_open,
+                                    tab_rename_open,
+                                    update_open,
+                                    palette_open,
+                                    drawer_open,
+                                );
+                                let esc = determine_escape_action(EscapeContext {
+                                    is_filter_modal_open: filter_open,
+                                    is_note_modal_open: note_open,
+                                    is_tab_rename_modal_open: tab_rename_open,
+                                    is_update_modal_open: update_open,
+                                    is_command_palette_open: palette_open,
+                                    is_bookmark_drawer_open: drawer_open,
+                                    ..Default::default()
+                                });
+
+                                let expected_esc = match layer {
+                                    ModalKeyLayer::FilterEditModal => {
+                                        EscapeAction::CloseFilterModal
+                                    }
+                                    ModalKeyLayer::NoteEditModal => EscapeAction::CloseNoteModal,
+                                    ModalKeyLayer::TabRenameModal => {
+                                        EscapeAction::CloseTabRenameModal
+                                    }
+                                    ModalKeyLayer::UpdateModal => EscapeAction::CloseUpdateModal,
+                                    ModalKeyLayer::CommandPalette => {
+                                        EscapeAction::CloseCommandPalette
+                                    }
+                                    ModalKeyLayer::BookmarkDrawer => {
+                                        EscapeAction::CloseBookmarkDrawer
+                                    }
+                                    ModalKeyLayer::Workspace => EscapeAction::None,
+                                };
+                                assert_eq!(
+                                    esc, expected_esc,
+                                    "parity mismatch for ({filter_open}, {note_open}, {tab_rename_open}, {update_open}, {palette_open}, {drawer_open})"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Explicitly confirm blocking CommandPalette precedes non-blocking BookmarkDrawer
+        assert_eq!(
+            resolve_modal_key_layer(false, false, false, false, true, true),
+            ModalKeyLayer::CommandPalette
+        );
+        assert_eq!(
+            determine_escape_action(EscapeContext {
+                is_command_palette_open: true,
+                is_bookmark_drawer_open: true,
+                ..Default::default()
+            }),
+            EscapeAction::CloseCommandPalette
         );
     }
 
