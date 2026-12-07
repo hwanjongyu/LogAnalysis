@@ -337,8 +337,8 @@ impl LogAnalysisWorkspace {
     pub fn clear_pattern_history(&mut self, cx: &mut Context<Self>) {
         self.pattern_history_gen = self.pattern_history_gen.wrapping_add(1);
         self.pattern_history.clear();
-        self.filter_edit_modal.suggestions_open = false;
-        self.filter_edit_modal.suggestion_index = None;
+        self.filters.edit_modal.suggestions_open = false;
+        self.filters.edit_modal.suggestion_index = None;
         self.save_pattern_history_async(cx);
         self.status_text = "Cleared filter pattern history".into();
         cx.notify();
@@ -360,12 +360,12 @@ impl LogAnalysisWorkspace {
         let Some(entry) = suggestions.get(idx) else {
             return;
         };
-        self.filter_edit_modal.is_regex = entry.regex;
-        self.filter_edit_modal.is_case_sensitive = entry.case_sensitive;
-        self.filter_edit_modal.suggestions_open = false;
-        self.filter_edit_modal.suggestion_index = None;
-        self.filter_edit_modal.pattern_error = None;
-        self.filter_edit_modal.programmatic_text = Some(entry.pattern.clone());
+        self.filters.edit_modal.is_regex = entry.regex;
+        self.filters.edit_modal.is_case_sensitive = entry.case_sensitive;
+        self.filters.edit_modal.suggestions_open = false;
+        self.filters.edit_modal.suggestion_index = None;
+        self.filters.edit_modal.pattern_error = None;
+        self.filters.edit_modal.programmatic_text = Some(entry.pattern.clone());
         let text = entry.pattern.clone();
         self.modal_pattern_input
             .update(cx, |input, cx| input.set_text(&text, cx));
@@ -381,10 +381,11 @@ impl LogAnalysisWorkspace {
                 self.save_pattern_history_async(cx);
             }
             let remaining = suggestions.len() - 1;
-            self.filter_edit_modal.suggestion_index = if remaining == 0 {
+            self.filters.edit_modal.suggestion_index = if remaining == 0 {
                 None
             } else {
-                self.filter_edit_modal
+                self.filters
+                    .edit_modal
                     .suggestion_index
                     .map(|i| i.min(remaining - 1))
             };
@@ -394,17 +395,17 @@ impl LogAnalysisWorkspace {
 
     /// Reacts to text changes of the modal pattern input: reopens the dropdown on user typing.
     pub(crate) fn on_modal_pattern_changed(&mut self, cx: &mut Context<Self>) {
-        if !self.filter_edit_modal.is_open {
+        if !self.filters.edit_modal.is_open {
             return;
         }
         let text = self.modal_pattern_input.read(cx).text();
-        if self.filter_edit_modal.programmatic_text.as_deref() == Some(text.as_str()) {
+        if self.filters.edit_modal.programmatic_text.as_deref() == Some(text.as_str()) {
             return;
         }
-        self.filter_edit_modal.programmatic_text = None;
-        self.filter_edit_modal.pattern_error = None;
-        self.filter_edit_modal.suggestions_open = true;
-        self.filter_edit_modal.suggestion_index = None;
+        self.filters.edit_modal.programmatic_text = None;
+        self.filters.edit_modal.pattern_error = None;
+        self.filters.edit_modal.suggestions_open = true;
+        self.filters.edit_modal.suggestion_index = None;
         cx.notify();
     }
 
@@ -417,28 +418,28 @@ impl LogAnalysisWorkspace {
         shift: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.filter_edit_modal.is_open {
+        if !self.filters.edit_modal.is_open {
             return false;
         }
         let suggestions = self.current_pattern_suggestions(cx);
         let action = resolve_suggestion_key_action(
-            self.filter_edit_modal.is_open,
-            self.filter_edit_modal.suggestions_open,
+            self.filters.edit_modal.is_open,
+            self.filters.edit_modal.suggestions_open,
             suggestions.len(),
-            self.filter_edit_modal.suggestion_index,
+            self.filters.edit_modal.suggestion_index,
             key,
             shift,
         );
         match action {
             SuggestionKeyAction::None => false,
             SuggestionKeyAction::OpenAndSelect(idx) => {
-                self.filter_edit_modal.suggestions_open = true;
-                self.filter_edit_modal.suggestion_index = Some(idx);
+                self.filters.edit_modal.suggestions_open = true;
+                self.filters.edit_modal.suggestion_index = Some(idx);
                 cx.notify();
                 true
             }
             SuggestionKeyAction::Select(sel) => {
-                self.filter_edit_modal.suggestion_index = sel;
+                self.filters.edit_modal.suggestion_index = sel;
                 cx.notify();
                 true
             }
@@ -447,8 +448,8 @@ impl LogAnalysisWorkspace {
                 true
             }
             SuggestionKeyAction::Close => {
-                self.filter_edit_modal.suggestions_open = false;
-                self.filter_edit_modal.suggestion_index = None;
+                self.filters.edit_modal.suggestions_open = false;
+                self.filters.edit_modal.suggestion_index = None;
                 cx.notify();
                 true
             }

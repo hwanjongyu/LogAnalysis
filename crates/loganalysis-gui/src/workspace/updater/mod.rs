@@ -184,7 +184,7 @@ impl LogAnalysisWorkspace {
         self.bookmarks.is_drawer_open = false;
         self.bookmarks.is_note_modal_open = false;
         self.dismiss_tab_rename_modal_if_open();
-        if self.filter_edit_modal.is_open {
+        if self.filters.edit_modal.is_open {
             self.close_filter_modal(cx);
         }
         self.input_focus = InputFocusTarget::None;

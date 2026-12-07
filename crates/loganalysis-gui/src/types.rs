@@ -87,6 +87,33 @@ pub struct FilterEditState {
     pub pattern_error: Option<String>,
 }
 
+/// Read-only state snapshot of [`crate::controllers::FilterController`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilterState {
+    pub tab_count: usize,
+    pub active_tab_index: usize,
+    pub active_tab_rule_count: usize,
+    pub active_filter_count: usize,
+    pub active_filter_profile_path: Option<std::path::PathBuf>,
+    pub is_profile_modified: bool,
+    pub is_tab_rename_modal_open: bool,
+    pub tab_rename_index: Option<usize>,
+    pub tab_rename_error: Option<String>,
+    pub show_only_filtered: bool,
+    pub is_filter_edit_modal_open: bool,
+    pub filter_edit_modal_editing_index: Option<usize>,
+    pub filter_search_query: String,
+    pub is_dragging_filter_rule: bool,
+    pub filter_drag_drop_target: Option<FilterDropTarget>,
+    pub hovered_filter_rule_id: Option<loganalysis_core::uuid::Uuid>,
+}
+
+impl Default for FilterState {
+    fn default() -> Self {
+        crate::controllers::FilterController::new().state()
+    }
+}
+
 /// Sub-state for Dual-Pane Split View and Lockstep Correlation.
 #[derive(Clone, Debug, Default)]
 pub struct SplitViewState {

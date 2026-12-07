@@ -235,7 +235,7 @@ fn render_pattern_suggestions(
     selected: Option<usize>,
     cx: &mut Context<LogAnalysisWorkspace>,
 ) -> Option<AnyElement> {
-    if !workspace.filter_edit_modal.suggestions_open {
+    if !workspace.filters.edit_modal.suggestions_open {
         return None;
     }
     let suggestions = workspace.current_pattern_suggestions(cx);
@@ -336,7 +336,7 @@ fn render_pattern_field(
     cx: &mut Context<LogAnalysisWorkspace>,
 ) -> AnyElement {
     let theme = workspace.theme;
-    let pattern_error = workspace.filter_edit_modal.pattern_error.as_deref();
+    let pattern_error = workspace.filters.edit_modal.pattern_error.as_deref();
     div()
         .relative()
         .w_full()
@@ -402,7 +402,7 @@ fn render_pattern_field(
                             .hover(move |s| s.text_color(theme.text_primary).bg(theme.btn_hover))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.filter_edit_modal.pattern_error = None;
+                                this.filters.edit_modal.pattern_error = None;
                                 this.modal_pattern_input.update(cx, |input, cx| {
                                     input.clear(cx);
                                 });
@@ -518,8 +518,8 @@ fn render_color_section_header(
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, window, cx| {
-                                this.filter_edit_modal.suggestions_open = false;
-                                this.filter_edit_modal.suggestion_index = None;
+                                this.filters.edit_modal.suggestions_open = false;
+                                this.filters.edit_modal.suggestion_index = None;
                                 if is_bg {
                                     this.input_focus = InputFocusTarget::ModalBgHex;
                                     window.focus(&this.modal_bg_hex_input.read(cx).focus_handle);
@@ -565,10 +565,10 @@ fn render_color_section_header(
                                         cx.stop_propagation();
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.filter_edit_modal.suggestions_open = false;
-                                        this.filter_edit_modal.suggestion_index = None;
+                                        this.filters.edit_modal.suggestions_open = false;
+                                        this.filters.edit_modal.suggestion_index = None;
                                         if is_bg {
-                                            this.filter_edit_modal.bg_color_name =
+                                            this.filters.edit_modal.bg_color_name =
                                                 "None".to_string();
                                             this.sync_modal_bg_hex_input(cx);
                                             this.input_focus = InputFocusTarget::ModalBgHex;
@@ -576,7 +576,7 @@ fn render_color_section_header(
                                                 &this.modal_bg_hex_input.read(cx).focus_handle,
                                             );
                                         } else {
-                                            this.filter_edit_modal.fg_color_name =
+                                            this.filters.edit_modal.fg_color_name =
                                                 "Default".to_string();
                                             this.sync_modal_fg_hex_input(cx);
                                             this.input_focus = InputFocusTarget::ModalFgHex;
@@ -599,26 +599,26 @@ pub fn render_filter_edit_modal(
     workspace: &LogAnalysisWorkspace,
     cx: &mut Context<LogAnalysisWorkspace>,
 ) -> Option<impl IntoElement> {
-    if !workspace.filter_edit_modal.is_open {
+    if !workspace.filters.edit_modal.is_open {
         return None;
     }
 
     let theme = workspace.theme;
-    let is_edit = workspace.filter_edit_modal.editing_index.is_some();
+    let is_edit = workspace.filters.edit_modal.editing_index.is_some();
     let modal_pattern = workspace.modal_pattern_input.read(cx).text();
-    let is_reg = workspace.filter_edit_modal.is_regex;
-    let is_cs = workspace.filter_edit_modal.is_case_sensitive;
-    let is_ex = workspace.filter_edit_modal.is_exclude;
-    let bg_name = workspace.filter_edit_modal.bg_color_name.clone();
-    let fg_name = workspace.filter_edit_modal.fg_color_name.clone();
+    let is_reg = workspace.filters.edit_modal.is_regex;
+    let is_cs = workspace.filters.edit_modal.is_case_sensitive;
+    let is_ex = workspace.filters.edit_modal.is_exclude;
+    let bg_name = workspace.filters.edit_modal.bg_color_name.clone();
+    let fg_name = workspace.filters.edit_modal.fg_color_name.clone();
     let bg_hex_text = workspace.modal_bg_hex_input.read(cx).text();
     let fg_hex_text = workspace.modal_fg_hex_input.read(cx).text();
-    let bg_hex_invalid = workspace.filter_edit_modal.bg_hex_invalid;
-    let fg_hex_invalid = workspace.filter_edit_modal.fg_hex_invalid;
+    let bg_hex_invalid = workspace.filters.edit_modal.bg_hex_invalid;
+    let fg_hex_invalid = workspace.filters.edit_modal.fg_hex_invalid;
     let is_modal_focused = workspace.input_focus == InputFocusTarget::ModalPattern;
     let is_bg_hex_focused = workspace.input_focus == InputFocusTarget::ModalBgHex;
     let is_fg_hex_focused = workspace.input_focus == InputFocusTarget::ModalFgHex;
-    let suggestion_index = workspace.filter_edit_modal.suggestion_index;
+    let suggestion_index = workspace.filters.edit_modal.suggestion_index;
     let suggestion_dropdown = render_pattern_suggestions(workspace, suggestion_index, cx);
 
     // WCAG 2.1 Contrast Calculation with Theme Fallbacks for None / Default
@@ -753,8 +753,8 @@ pub fn render_filter_edit_modal(
                                     .gap_2()
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.filter_edit_modal.is_exclude =
-                                            !this.filter_edit_modal.is_exclude;
+                                        this.filters.edit_modal.is_exclude =
+                                            !this.filters.edit_modal.is_exclude;
                                         this.input_focus = InputFocusTarget::ModalPattern;
                                         window.focus(&this.modal_pattern_input.read(cx).focus_handle);
                                         cx.stop_propagation();
@@ -789,9 +789,9 @@ pub fn render_filter_edit_modal(
                                     .gap_2()
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.filter_edit_modal.is_regex =
-                                            !this.filter_edit_modal.is_regex;
-                                        this.filter_edit_modal.pattern_error = None;
+                                        this.filters.edit_modal.is_regex =
+                                            !this.filters.edit_modal.is_regex;
+                                        this.filters.edit_modal.pattern_error = None;
                                         this.input_focus = InputFocusTarget::ModalPattern;
                                         window.focus(&this.modal_pattern_input.read(cx).focus_handle);
                                         cx.stop_propagation();
@@ -826,9 +826,9 @@ pub fn render_filter_edit_modal(
                                     .gap_2()
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.filter_edit_modal.is_case_sensitive =
-                                            !this.filter_edit_modal.is_case_sensitive;
-                                        this.filter_edit_modal.pattern_error = None;
+                                        this.filters.edit_modal.is_case_sensitive =
+                                            !this.filters.edit_modal.is_case_sensitive;
+                                        this.filters.edit_modal.pattern_error = None;
                                         this.input_focus = InputFocusTarget::ModalPattern;
                                         window.focus(&this.modal_pattern_input.read(cx).focus_handle);
                                         cx.stop_propagation();
@@ -994,7 +994,7 @@ pub fn render_filter_edit_modal(
                                                                     ))
                                                                     .on_click(cx.listener(
                                                                         move |this, _, window, cx| {
-                                                                            this.filter_edit_modal
+                                                                            this.filters.edit_modal
                                                                                 .bg_color_name =
                                                                                 name.to_string();
                                                                             this.sync_modal_bg_hex_input(cx);
@@ -1118,7 +1118,7 @@ pub fn render_filter_edit_modal(
                                                                     ))
                                                                     .on_click(cx.listener(
                                                                         move |this, _, window, cx| {
-                                                                            this.filter_edit_modal
+                                                                            this.filters.edit_modal
                                                                                 .fg_color_name =
                                                                                 name.to_string();
                                                                             this.sync_modal_fg_hex_input(cx);
@@ -1205,22 +1205,22 @@ pub fn render_filter_edit_modal(
                                                 .cursor_pointer()
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
-                                                        this.filter_edit_modal.programmatic_text =
+                                                        this.filters.edit_modal.programmatic_text =
                                                             Some(pat.to_string());
-                                                        this.filter_edit_modal.suggestions_open =
+                                                        this.filters.edit_modal.suggestions_open =
                                                             false;
-                                                        this.filter_edit_modal.suggestion_index =
+                                                        this.filters.edit_modal.suggestion_index =
                                                             None;
-                                                        this.filter_edit_modal.pattern_error = None;
+                                                        this.filters.edit_modal.pattern_error = None;
                                                         this.modal_pattern_input.update(
                                                             cx,
                                                             |input, cx| {
                                                                 input.set_text(pat, cx);
                                                             },
                                                         );
-                                                        this.filter_edit_modal.bg_color_name =
+                                                        this.filters.edit_modal.bg_color_name =
                                                             bg.to_string();
-                                                        this.filter_edit_modal.fg_color_name =
+                                                        this.filters.edit_modal.fg_color_name =
                                                             fg.to_string();
                                                         this.sync_modal_bg_hex_input(cx);
                                                         this.sync_modal_fg_hex_input(cx);

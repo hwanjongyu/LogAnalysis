@@ -196,7 +196,7 @@ impl LogAnalysisWorkspace {
 
         let active_filters = self.collect_active_flat_filters();
 
-        let show_only = self.show_only_filtered;
+        let show_only = self.filters.show_only_filtered;
         let source_for_bg = source.clone();
         let generation = self
             .secondary_filter_cancel_gen

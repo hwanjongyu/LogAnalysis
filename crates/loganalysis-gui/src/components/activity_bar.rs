@@ -102,8 +102,8 @@ pub fn render_activity_bar(
     let theme = workspace.theme;
 
     let active_filter_count = workspace
-        .filter_tabs
-        .get(workspace.active_tab_index)
+        .filters
+        .active_tab()
         .map(|tab| tab.filters.iter().filter(|f| f.active).count())
         .unwrap_or(0);
 

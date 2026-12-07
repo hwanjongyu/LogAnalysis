@@ -26,7 +26,7 @@
 ## 2. Concurrency & Asynchronous Task Cancellation
 
 ### `[INV-02-A]` Cancellation Token Independence
-- The filter cancellation token (`filter_cancel_gen: Arc<AtomicU64>`) and search cancellation token (`search_ctrl.cancel_gen: Arc<AtomicU64>` in `controllers/search.rs`) must be **strictly independent**.
+- The filter cancellation token (`filters.cancel_gen: Arc<AtomicU64>` in `controllers/filter.rs`) and search cancellation token (`search_ctrl.cancel_gen: Arc<AtomicU64>` in `controllers/search.rs`) must be **strictly independent**.
 - Analytics (`analytics_cancel_gen` in `workspace/mod.rs`) and secondary-pane filtering (`secondary_filter_cancel_gen` in `workspace/mod.rs`) maintain their own independent cancellation tokens.
 - Typing into or closing the Find Bar must never abort or invalidate an ongoing large-scale background Rayon log filtering pass.
 
@@ -173,7 +173,7 @@ Before committing changes, the following quality gates must be satisfied:
 1. **Formatting**: `cargo fmt --all -- --check` (0 diffs).
 2. **Workspace Compilation**: `cargo check --workspace --all-targets` (0 warnings).
 3. **Strict Lints**: `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings).
-4. **Automated Test Suite**: `cargo test --workspace` (600/600 tests pass, 0 failed, 0 ignored).
+4. **Automated Test Suite**: `cargo test --workspace` (605/605 tests pass, 0 failed, 0 ignored).
 5. **Rustdoc Validation**: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` (0 warnings).
 6. **Supply Chain & Dependency Checks**: `cargo audit` and `cargo deny check`.
 7. **Dialog Specifications**: Verify `*.log`, `*.txt`, `*.json`, `*.html`, `*.*` filters are tested in `dialogs::tests`.

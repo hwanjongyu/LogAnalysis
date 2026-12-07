@@ -217,7 +217,7 @@ pub(super) fn has_blocking_filter_drag_overlay_flags(
 #[inline]
 pub(super) fn has_blocking_filter_drag_overlay(workspace: &LogAnalysisWorkspace) -> bool {
     has_blocking_filter_drag_overlay_flags(
-        workspace.filter_edit_modal.is_open,
+        workspace.filters.edit_modal.is_open,
         workspace.is_overflow_menu_open,
         workspace.command_palette.is_open,
         workspace.bookmarks.is_drawer_open,
@@ -265,9 +265,9 @@ pub(super) fn can_accept_filter_drop(
 ) -> Option<usize> {
     can_accept_filter_drop_in_tabs(
         has_blocking_filter_drag_overlay(workspace),
-        &workspace.filter_search_query,
-        workspace.active_tab_index,
-        &workspace.filter_tabs,
+        &workspace.filters.search_query,
+        workspace.filters.active_tab_index,
+        &workspace.filters.tabs,
         dragged,
         target_rule,
     )

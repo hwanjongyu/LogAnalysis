@@ -170,7 +170,8 @@ define_default_keybindings!(
 impl Render for LogAnalysisWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !cx.has_active_drag()
-            && (self.dragging_filter_rule_index.is_some() || self.filter_drag_drop_target.is_some())
+            && (self.filters.dragging_rule_index.is_some()
+                || self.filters.drag_drop_target.is_some())
         {
             self.clear_filter_drag_state_fields();
         }
@@ -207,7 +208,7 @@ impl Render for LogAnalysisWorkspace {
             .focus_handle
             .is_focused(window);
 
-        if self.filter_edit_modal.is_open {
+        if self.filters.edit_modal.is_open {
             match self.input_focus {
                 InputFocusTarget::ModalPattern if !modal_pattern_focused => {
                     window.focus(&self.modal_pattern_input.read(cx).focus_handle);
@@ -224,7 +225,7 @@ impl Render for LogAnalysisWorkspace {
             if self.input_focus == InputFocusTarget::BookmarkNote && !note_input_focused {
                 window.focus(&self.note_input.read(cx).focus_handle);
             }
-        } else if self.is_tab_rename_modal_open {
+        } else if self.filters.is_tab_rename_modal_open {
             if self.input_focus == InputFocusTarget::TabRename && !tab_rename_input_focused {
                 window.focus(&self.tab_rename_input.read(cx).focus_handle);
             }
@@ -369,7 +370,7 @@ impl Render for LogAnalysisWorkspace {
                         this.scroll_recent_workspaces_to_mouse_y(event.position.y, cx);
                     }
                 } else {
-                    if this.dragging_filter_rule_index.is_some() {
+                    if this.filters.dragging_rule_index.is_some() {
                         if cx.has_active_drag() {
                             cx.stop_active_drag(window);
                         }
@@ -418,8 +419,8 @@ impl Render for LogAnalysisWorkspace {
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    if this.dragging_filter_rule_index.is_some()
-                        || this.filter_drag_drop_target.is_some()
+                    if this.filters.dragging_rule_index.is_some()
+                        || this.filters.drag_drop_target.is_some()
                     {
                         if cx.has_active_drag() {
                             cx.stop_active_drag(window);
@@ -538,7 +539,7 @@ impl Render for LogAnalysisWorkspace {
                     return;
                 }
                 this.rename_current_tab(cx);
-                if this.is_tab_rename_modal_open {
+                if this.filters.is_tab_rename_modal_open {
                     window.focus(&this.tab_rename_input.read(cx).focus_handle);
                 }
             }))
@@ -621,9 +622,9 @@ impl Render for LogAnalysisWorkspace {
                 }),
             )
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
-                if this.filter_edit_modal.is_open
+                if this.filters.edit_modal.is_open
                     || this.bookmarks.is_note_modal_open
-                    || this.is_tab_rename_modal_open
+                    || this.filters.is_tab_rename_modal_open
                     || this.updater.is_modal_open
                 {
                     return;

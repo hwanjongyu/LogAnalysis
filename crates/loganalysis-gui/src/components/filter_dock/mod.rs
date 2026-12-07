@@ -82,7 +82,7 @@ pub fn render_filter_dock(
     let show_edit_btn = should_show_inline_edit_button(is_bottom_dock, workspace.filter_dock.width);
     let slot_px = filter_row_slot_px(is_bottom_dock, workspace.filter_dock.width);
     let is_internal_rule_drag =
-        cx.has_active_drag() && workspace.dragging_filter_rule_index.is_some();
+        cx.has_active_drag() && workspace.filters.dragging_rule_index.is_some();
 
     div()
         .id("filter-panel-container")
@@ -120,9 +120,9 @@ pub fn render_filter_dock(
                         .min_w_0()
                         .flex_1()
                         .overflow_hidden()
-                        .children(workspace.filter_tabs.iter().enumerate().map(
+                        .children(workspace.filters.tabs.iter().enumerate().map(
                             |(t_idx, tab)| {
-                                let is_active_tab = t_idx == workspace.active_tab_index;
+                                let is_active_tab = t_idx == workspace.filters.active_tab_index;
                                 div()
                                     .id(ElementId::NamedInteger(
                                         "tab-header-btn".into(),
@@ -152,7 +152,7 @@ pub fn render_filter_dock(
                                         move |this, event: &ClickEvent, window, cx| {
                                             if event.standard_click() && event.click_count() == 2 {
                                                 this.open_tab_rename_modal_for_index(t_idx, cx);
-                                                if this.is_tab_rename_modal_open {
+                                                if this.filters.is_tab_rename_modal_open {
                                                     window.focus(
                                                         &this
                                                             .tab_rename_input
@@ -209,7 +209,7 @@ pub fn render_filter_dock(
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.rename_current_tab(cx);
-                                    if this.is_tab_rename_modal_open {
+                                    if this.filters.is_tab_rename_modal_open {
                                         window.focus(&this.tab_rename_input.read(cx).focus_handle);
                                     }
                                 }))
@@ -355,18 +355,18 @@ pub fn render_filter_dock(
                     |this, event: &DragMoveEvent<DraggedFilterRule>, _window, cx| {
                         let dragged = event.drag(cx);
                         let is_invalid_state = has_blocking_filter_drag_overlay(this)
-                            || !this.filter_search_query.trim().is_empty()
-                            || this.dragging_filter_rule_index.is_none()
-                            || dragged.tab_index != this.active_tab_index;
+                            || !this.filters.search_query.trim().is_empty()
+                            || this.filters.dragging_rule_index.is_none()
+                            || dragged.tab_index != this.filters.active_tab_index;
                         if is_invalid_state {
-                            if this.filter_drag_drop_target.take().is_some() {
+                            if this.filters.drag_drop_target.take().is_some() {
                                 cx.notify();
                             }
                             return;
                         }
 
-                        let Some(tab) = this.filter_tabs.get(this.active_tab_index) else {
-                            if this.filter_drag_drop_target.take().is_some() {
+                        let Some(tab) = this.filters.active_tab() else {
+                            if this.filters.drag_drop_target.take().is_some() {
                                 cx.notify();
                             }
                             return;
@@ -378,7 +378,7 @@ pub fn render_filter_dock(
                                 .get(dragged.source_index)
                                 .is_none_or(|r| r.id != dragged.rule_id)
                         {
-                            if this.filter_drag_drop_target.take().is_some() {
+                            if this.filters.drag_drop_target.take().is_some() {
                                 cx.notify();
                             }
                             return;
@@ -397,7 +397,7 @@ pub fn render_filter_dock(
                             let Some(raw_bounds) =
                                 this.filter_rules_scroll_handle.bounds_for_item(ix)
                             else {
-                                if this.filter_drag_drop_target.take().is_some() {
+                                if this.filters.drag_drop_target.take().is_some() {
                                     cx.notify();
                                 }
                                 return;
@@ -432,8 +432,8 @@ pub fn render_filter_dock(
                         );
 
                         let mut changed = false;
-                        if this.filter_drag_drop_target != next_target {
-                            this.filter_drag_drop_target = next_target;
+                        if this.filters.drag_drop_target != next_target {
+                            this.filters.drag_drop_target = next_target;
                             changed = true;
                         }
 
@@ -454,8 +454,8 @@ pub fn render_filter_dock(
                 ))
                 .children(
                     workspace
-                        .filter_tabs
-                        .get(workspace.active_tab_index)
+                        .filters
+                        .active_tab()
                         .map(|tab| {
                             if tab.filters.is_empty() {
                                 return vec![div()
@@ -517,11 +517,11 @@ pub fn render_filter_dock(
                             }
 
                             let is_filtering_rules =
-                                !workspace.filter_search_query.trim().is_empty();
+                                !workspace.filters.search_query.trim().is_empty();
                             let total_rules = tab.filters.len();
                             let matching_rules = filter_matching_rules(
                                 &tab.filters,
-                                &workspace.filter_search_query,
+                                &workspace.filters.search_query,
                             );
 
                             if matching_rules.is_empty() {
@@ -541,7 +541,7 @@ pub fn render_filter_dock(
                                             .text_color(theme.text_muted)
                                             .child(format!(
                                                 "No rules match \"{}\"",
-                                                workspace.filter_search_query
+                                                workspace.filters.search_query
                                             )),
                                     )
                                     .child(
@@ -557,8 +557,7 @@ pub fn render_filter_dock(
                                             .on_click(cx.listener(|this, _, _window, cx| {
                                                 this.filter_rule_input
                                                     .update(cx, |inp, cx| inp.set_text("", cx));
-                                                this.filter_search_query.clear();
-                                                this.clear_filter_drag_state_fields();
+                                                this.filters.clear_search_query();
                                                 cx.notify();
                                             }))
                                             .child("Clear Search (✕)"),

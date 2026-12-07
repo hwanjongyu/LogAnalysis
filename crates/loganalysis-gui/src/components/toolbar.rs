@@ -552,20 +552,20 @@ pub fn render_unified_header(
                                 .px(px(8.0))
                                 .py(px(2.5))
                                 .rounded_sm()
-                                .bg(if !workspace.show_only_filtered {
+                                .bg(if !workspace.filters.show_only_filtered {
                                     theme.accent
                                 } else {
                                     rgba(0x00000000)
                                 })
                                 .hover(move |s| {
-                                    if workspace.show_only_filtered {
+                                    if workspace.filters.show_only_filtered {
                                         s.bg(theme.btn_hover)
                                     } else {
                                         s
                                     }
                                 })
                                 .tooltip(render_tooltip("Display all ingested log lines", Some("Ctrl+H"), theme))
-                                .text_color(if !workspace.show_only_filtered {
+                                .text_color(if !workspace.filters.show_only_filtered {
                                     rgb(0xffffff)
                                 } else {
                                     theme.text_muted
@@ -574,7 +574,7 @@ pub fn render_unified_header(
                                 .font_weight(FontWeight::MEDIUM)
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _window, cx| {
-                                    if this.show_only_filtered {
+                                    if this.filters.show_only_filtered {
                                         this.toggle_filtered_only(cx);
                                     }
                                 }))
@@ -586,20 +586,20 @@ pub fn render_unified_header(
                                 .px(px(8.0))
                                 .py(px(2.5))
                                 .rounded_sm()
-                                .bg(if workspace.show_only_filtered {
+                                .bg(if workspace.filters.show_only_filtered {
                                     theme.accent
                                 } else {
                                     rgba(0x00000000)
                                 })
                                 .hover(move |s| {
-                                    if !workspace.show_only_filtered {
+                                    if !workspace.filters.show_only_filtered {
                                         s.bg(theme.btn_hover)
                                     } else {
                                         s
                                     }
                                 })
                                 .tooltip(render_tooltip("Display only lines matching active filters", Some("Ctrl+H"), theme))
-                                .text_color(if workspace.show_only_filtered {
+                                .text_color(if workspace.filters.show_only_filtered {
                                     rgb(0xffffff)
                                 } else {
                                     theme.text_muted
@@ -608,7 +608,7 @@ pub fn render_unified_header(
                                 .font_weight(FontWeight::MEDIUM)
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _window, cx| {
-                                    if !this.show_only_filtered {
+                                    if !this.filters.show_only_filtered {
                                         this.toggle_filtered_only(cx);
                                     }
                                 }))

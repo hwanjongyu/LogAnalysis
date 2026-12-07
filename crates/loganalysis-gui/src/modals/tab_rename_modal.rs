@@ -8,18 +8,19 @@ pub fn render_tab_rename_modal(
     workspace: &LogAnalysisWorkspace,
     cx: &mut Context<LogAnalysisWorkspace>,
 ) -> Option<impl IntoElement> {
-    if !workspace.is_tab_rename_modal_open {
+    if !workspace.filters.is_tab_rename_modal_open {
         return None;
     }
 
-    let tab_idx = workspace.tab_rename_index?;
+    let tab_idx = workspace.filters.tab_rename_index?;
     let current_name = workspace
-        .filter_tabs
+        .filters
+        .tabs
         .get(tab_idx)
         .map(|t| t.name.as_str())
         .unwrap_or("Tab");
     let theme = workspace.theme;
-    let rename_error = workspace.tab_rename_error.as_deref();
+    let rename_error = workspace.filters.tab_rename_error.as_deref();
 
     Some(
         div()

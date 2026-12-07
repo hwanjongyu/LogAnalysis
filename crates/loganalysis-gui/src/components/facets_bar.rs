@@ -107,8 +107,8 @@ pub fn render_facets_bar(
     let theme = workspace.theme;
     let facets = workspace.filter_dock.facet_tags.as_slice();
     let active_tab_filters = workspace
-        .filter_tabs
-        .get(workspace.active_tab_index)
+        .filters
+        .active_tab()
         .map(|t| t.filters.as_slice())
         .unwrap_or(&[]);
 

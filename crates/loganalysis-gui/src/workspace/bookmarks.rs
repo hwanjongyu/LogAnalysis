@@ -340,7 +340,7 @@ impl LogAnalysisWorkspace {
         self.command_palette.close();
         self.updater.is_modal_open = false;
         self.dismiss_tab_rename_modal_if_open();
-        if self.filter_edit_modal.is_open {
+        if self.filters.edit_modal.is_open {
             self.close_filter_modal(cx);
         }
         self.note_input

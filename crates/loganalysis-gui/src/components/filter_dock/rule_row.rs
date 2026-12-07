@@ -224,7 +224,7 @@ pub(super) fn render_filter_rule_search_box(
                 )
                 .child(workspace.filter_rule_input.clone()),
         )
-        .children(if !workspace.filter_search_query.is_empty() {
+        .children(if !workspace.filters.search_query.is_empty() {
             Some(
                 div()
                     .id(clear_id)
@@ -236,8 +236,7 @@ pub(super) fn render_filter_rule_search_box(
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.filter_rule_input
                             .update(cx, |inp, cx| inp.set_text("", cx));
-                        this.filter_search_query.clear();
-                        this.clear_filter_drag_state_fields();
+                        this.filters.clear_search_query();
                         cx.notify();
                     }))
                     .child("✕"),
@@ -261,7 +260,7 @@ pub(super) fn render_filter_rule_slot(
     cx: &mut Context<LogAnalysisWorkspace>,
 ) -> AnyElement {
     let theme = workspace.theme;
-    let active_tab_index = workspace.active_tab_index;
+    let active_tab_index = workspace.filters.active_tab_index;
     let rule_id = rule.id;
     let key = filter_rule_element_key(rule_id);
     let slot_id = ElementId::NamedInteger("filter-row-slot".into(), key);
@@ -288,17 +287,17 @@ pub(super) fn render_filter_rule_slot(
         workspace.filter_dock.width,
     );
     let show_hover_actions = should_show_filter_row_hover_actions(
-        workspace.hovered_filter_rule_id,
+        workspace.filters.hovered_rule_id,
         rule_id,
         is_internal_rule_drag,
     );
 
     let drop_pos_for_slot = if is_internal_rule_drag && !is_filtering_rules {
-        workspace.filter_drag_drop_target.and_then(|target| {
+        workspace.filters.drag_drop_target.and_then(|target| {
             if target.target_row_index != r_idx {
                 return None;
             }
-            let src = workspace.dragging_filter_rule_index?;
+            let src = workspace.filters.dragging_rule_index?;
             compute_drop_target_index(src, r_idx, target.position, total_rules)?;
             Some(target.position)
         })
@@ -307,7 +306,7 @@ pub(super) fn render_filter_rule_slot(
     };
 
     let is_drag_source =
-        is_internal_rule_drag && workspace.dragging_filter_rule_index == Some(r_idx);
+        is_internal_rule_drag && workspace.filters.dragging_rule_index == Some(r_idx);
 
     let row_bounds_cell = Rc::new(Cell::new(Bounds::<Pixels>::default()));
     let cell_for_prepaint = row_bounds_cell.clone();
@@ -350,8 +349,8 @@ pub(super) fn render_filter_rule_slot(
                 .on_drag(drag_payload, move |payload, _offset, window, cx| {
                     let _ = workspace_weak.update(cx, |ws, cx| {
                         window.focus(&ws.focus_handle);
-                        ws.dragging_filter_rule_index = Some(payload.source_index);
-                        ws.hovered_filter_rule_id = None;
+                        ws.filters.dragging_rule_index = Some(payload.source_index);
+                        ws.filters.hovered_rule_id = None;
                         cx.notify();
                     });
                     cx.new(|_| DraggedFilterRuleView {
@@ -618,14 +617,14 @@ pub(super) fn render_filter_rule_slot(
         })
         .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
             let changed = if *hovered {
-                if this.hovered_filter_rule_id != Some(rule_id) {
-                    this.hovered_filter_rule_id = Some(rule_id);
+                if this.filters.hovered_rule_id != Some(rule_id) {
+                    this.filters.hovered_rule_id = Some(rule_id);
                     true
                 } else {
                     false
                 }
-            } else if this.hovered_filter_rule_id == Some(rule_id) {
-                this.hovered_filter_rule_id = None;
+            } else if this.filters.hovered_rule_id == Some(rule_id) {
+                this.filters.hovered_rule_id = None;
                 true
             } else {
                 false

@@ -3,7 +3,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.80+-orange.svg)](https://www.rust-lang.org/)
 [![UI: GPUI](https://img.shields.io/badge/UI-GPUI%20(Zed)-blueviolet.svg)](https://gpui.rs/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests: Passing](https://img.shields.io/badge/Tests-600%2F600%20Passing-brightgreen.svg)](#running-tests)
+[![Tests: Passing](https://img.shields.io/badge/Tests-605%2F605%20Passing-brightgreen.svg)](#running-tests)
 
 **LogAnalysis** is a surgical, ultra-fast desktop log analysis and real-time Android `adb logcat` exploration tool. Inspired by the classic [TextAnalysisTool](https://textanalysistool.github.io/) and evolved from [loganalysis_gui](https://github.com/hwanjongyu/loganalysis_gui), it is re-engineered from the ground up in **pure Rust** using Zed Industries' GPU-accelerated **GPUI** framework.
 
@@ -86,14 +86,14 @@ loganalysis/
             ├── actions.rs                # Registered GPUI actions
             ├── cli.rs                    # CLI argument & flag parser
             ├── dialogs.rs                # Cross-platform OS file dialogs & X11/Win32 guards
-            ├── logging.rs                # Buffered file logging & crash report handler
+            ├── logging.rs                # Buffered file logging & crash report handler (+ logging_tests.rs)
             ├── selection.rs              # Visible/source row selection model
             ├── theme.rs                  # Light & Dark elevation themes + tag/severity colors
             ├── types.rs                  # Shared state snapshot & panel position types
-            ├── components/               # log_view/, filter_dock/, titlebar, toolbar, find_bar, status_bar, text_input (+ text_input_tests.rs), etc.
-            ├── controllers/              # Headless ADB, bookmark, command-palette, filter-dock, line-detail, search, split-view, updater, and viewport-scroll controllers
+            ├── components/               # log_view/ (incl. scroll_math.rs + scroll_math_tests.rs), filter_dock/, titlebar, toolbar, find_bar, status_bar, text_input (+ text_input_tests.rs), etc.
+            ├── controllers/              # Headless ADB, bookmark, command-palette, filter, filter-dock, line-detail, search, split-view, updater, and viewport-scroll controllers
             ├── modals/                   # filter_edit_modal.rs (+ filter_edit_modal_tests.rs), command_palette.rs, bookmark_drawer.rs, note_edit_modal.rs, tab_rename_modal.rs, update_modal.rs
-            └── workspace/                # LogAnalysisWorkspace handlers, persistence.rs, updater/ (mod.rs, model.rs, model_tests.rs, client.rs), filters.rs (+ filters_tests.rs), selection.rs (+ selection_tests.rs), etc.
+            └── workspace/                # LogAnalysisWorkspace handlers (mod.rs + workspace_tests.rs), adb.rs (+ adb_tests.rs), persistence.rs, updater/ (mod.rs, model.rs, model_tests.rs, client.rs), filters.rs (+ filters_tests.rs), selection.rs (+ selection_tests.rs), etc.
 ```
 
 ---
@@ -141,7 +141,7 @@ loganalysis [OPTIONS] [--] [FILE...]
 
 ### Running Tests
 
-Run the full deterministic workspace unit, integration, seeded `SplitMix64` property (`property_fuzz_tests.rs`, `updater::model::tests`), and local mock-HTTP updater (`updater::client::tests`) test suites across `loganalysis-core` (`290` tests) and `loganalysis-gui` (`310` tests; `600/600` total passing):
+Run the full deterministic workspace unit, integration, seeded `SplitMix64` property (`property_fuzz_tests.rs`, `updater::model::tests`), and local mock-HTTP updater (`updater::client::tests`) test suites across `loganalysis-core` (`290` tests) and `loganalysis-gui` (`315` tests; `605/605` total passing):
 
 ```bash
 cargo test --workspace

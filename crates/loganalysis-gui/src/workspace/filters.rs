@@ -3,6 +3,7 @@ use loganalysis_core::*;
 
 use super::persistence::{global_filter_save_registry, write_file_atomically, PathSaveSlot};
 use super::LogAnalysisWorkspace;
+use crate::controllers::filter::TabRenameOutcome;
 use crate::types::{DropPosition, FilterEditState, InputFocusTarget};
 
 pub const MAX_FILTER_PROFILE_BYTES: u64 = 10 * 1024 * 1024;
@@ -176,7 +177,7 @@ pub fn remap_index_after_move(tracked_idx: usize, from_idx: usize, to_idx: usize
     }
 }
 
-fn reset_modal_transient_fields(modal: &mut FilterEditState) {
+pub(crate) fn reset_modal_transient_fields(modal: &mut FilterEditState) {
     modal.bg_hex_invalid = false;
     modal.fg_hex_invalid = false;
     modal.programmatic_bg_hex = None;
@@ -323,26 +324,26 @@ fn normalize_modal_hex_color_spec(spec: &str) -> String {
 }
 
 impl LogAnalysisWorkspace {
-    /// Synchronizes `modal_bg_hex_input` with `filter_edit_modal.bg_color_name`.
+    /// Synchronizes `modal_bg_hex_input` with `filters.edit_modal.bg_color_name`.
     pub(crate) fn sync_modal_bg_hex_input(&mut self, cx: &mut Context<Self>) {
         sync_modal_hex_field(
             &self.modal_bg_hex_input,
-            &self.filter_edit_modal.bg_color_name,
+            &self.filters.edit_modal.bg_color_name,
             true,
-            &mut self.filter_edit_modal.bg_hex_invalid,
-            &mut self.filter_edit_modal.programmatic_bg_hex,
+            &mut self.filters.edit_modal.bg_hex_invalid,
+            &mut self.filters.edit_modal.programmatic_bg_hex,
             cx,
         );
     }
 
-    /// Synchronizes `modal_fg_hex_input` with `filter_edit_modal.fg_color_name`.
+    /// Synchronizes `modal_fg_hex_input` with `filters.edit_modal.fg_color_name`.
     pub(crate) fn sync_modal_fg_hex_input(&mut self, cx: &mut Context<Self>) {
         sync_modal_hex_field(
             &self.modal_fg_hex_input,
-            &self.filter_edit_modal.fg_color_name,
+            &self.filters.edit_modal.fg_color_name,
             false,
-            &mut self.filter_edit_modal.fg_hex_invalid,
-            &mut self.filter_edit_modal.programmatic_fg_hex,
+            &mut self.filters.edit_modal.fg_hex_invalid,
+            &mut self.filters.edit_modal.programmatic_fg_hex,
             cx,
         );
     }
@@ -350,7 +351,7 @@ impl LogAnalysisWorkspace {
     /// Handles user edits in the modal background `#RRGGBB` hex input.
     pub(crate) fn on_modal_bg_hex_changed(&mut self, cx: &mut Context<Self>) {
         if handle_modal_hex_changed(
-            &mut self.filter_edit_modal,
+            &mut self.filters.edit_modal,
             &self.modal_bg_hex_input,
             true,
             cx,
@@ -362,7 +363,7 @@ impl LogAnalysisWorkspace {
     /// Handles user edits in the modal foreground `#RRGGBB` hex input.
     pub(crate) fn on_modal_fg_hex_changed(&mut self, cx: &mut Context<Self>) {
         if handle_modal_hex_changed(
-            &mut self.filter_edit_modal,
+            &mut self.filters.edit_modal,
             &self.modal_fg_hex_input,
             false,
             cx,
@@ -373,50 +374,35 @@ impl LogAnalysisWorkspace {
 
     /// Clears transient filter rule drag-and-drop fields without scheduling a UI refresh.
     pub(crate) fn clear_filter_drag_state_fields(&mut self) {
-        self.filter_drag_drop_target = None;
-        self.dragging_filter_rule_index = None;
-        self.hovered_filter_rule_id = None;
+        self.filters.clear_drag_state_fields();
     }
 
     /// Clears active filter rule drag-and-drop state and notifies the UI if anything changed.
     pub fn clear_filter_drag_state(&mut self, cx: &mut Context<Self>) {
-        if self.filter_drag_drop_target.is_some() || self.dragging_filter_rule_index.is_some() {
-            self.clear_filter_drag_state_fields();
+        if self.filters.clear_active_drag_state() {
             cx.notify();
         }
     }
 
-    pub(crate) fn mark_filter_tabs_modified(&mut self) {
-        self.filter_profile_edit_gen = self.filter_profile_edit_gen.wrapping_add(1);
-        mark_tabs_modified(&mut self.filter_tabs);
-    }
-
     pub(crate) fn set_filter_profile_saved(&mut self, path: &std::path::Path) {
-        mark_tabs_saved(
-            &mut self.filter_tabs,
-            &mut self.active_filter_profile_path,
-            path,
-        );
+        self.filters.mark_profile_saved(path);
     }
 
-    /// Dismisses an open filter edit modal when switching tabs or replacing the profile so stale
-    /// `editing_index` values cannot overwrite rules on the new tab/profile.
-    pub(crate) fn dismiss_filter_edit_modal_if_open(&mut self) {
-        if !self.filter_edit_modal.is_open {
-            return;
-        }
-        self.filter_edit_modal.is_open = false;
-        self.filter_edit_modal.editing_index = None;
-        reset_modal_transient_fields(&mut self.filter_edit_modal);
-        if matches!(
-            self.input_focus,
-            InputFocusTarget::ModalPattern
-                | InputFocusTarget::ModalBgHex
-                | InputFocusTarget::ModalFgHex
-        ) {
+    fn clear_modal_input_focus_if_dismissed(&mut self) {
+        if !self.filters.edit_modal.is_open
+            && matches!(
+                self.input_focus,
+                InputFocusTarget::ModalPattern
+                    | InputFocusTarget::ModalBgHex
+                    | InputFocusTarget::ModalFgHex
+            )
+        {
             self.input_focus = InputFocusTarget::None;
         }
-        self.filter_profile_edit_gen = self.filter_profile_edit_gen.wrapping_add(1);
+        if !self.filters.is_tab_rename_modal_open && self.input_focus == InputFocusTarget::TabRename
+        {
+            self.input_focus = InputFocusTarget::None;
+        }
     }
 
     /// Imports filter profile JSON supporting all 3 legacy Python formats
@@ -427,31 +413,22 @@ impl LogAnalysisWorkspace {
     ) -> Result<(), String> {
         self.clear_filter_drag_state(cx);
         let parsed = parse_filters_json(json_str).map_err(|e| e.to_string())?;
-        let mut tabs = apply_imported_filter_tabs(parsed)?;
-        for tab in &mut tabs {
-            tab.modified = false;
-        }
-        self.dismiss_filter_edit_modal_if_open();
-        self.dismiss_tab_rename_modal_if_open();
-        self.filter_profile_edit_gen = self.filter_profile_edit_gen.wrapping_add(1);
-        self.filter_tabs = tabs;
-        self.active_tab_index = 0;
-        self.active_filter_profile_path = None;
+        let tabs = apply_imported_filter_tabs(parsed)?;
+        let count = self.filters.import_tabs(tabs);
+        self.clear_modal_input_focus_if_dismissed();
         self.reapply_filters(cx);
-        self.status_text = format!("Imported {} filter tabs", self.filter_tabs.len()).into();
+        self.status_text = format!("Imported {} filter tabs", count).into();
         Ok(())
     }
 
     /// Exports active filter tabs to JSON string
     pub fn export_filters_json(&self) -> Result<String, String> {
-        serde_json::to_string_pretty(&self.filter_tabs).map_err(|e| e.to_string())
+        serde_json::to_string_pretty(&self.filters.tabs).map_err(|e| e.to_string())
     }
 
     pub fn add_filter_rule(&mut self, rule: FilterRule, cx: &mut Context<Self>) {
         self.clear_filter_drag_state(cx);
-        if let Some(tab) = self.filter_tabs.get_mut(self.active_tab_index) {
-            tab.filters.push(rule);
-            self.mark_filter_tabs_modified();
+        if self.filters.add_rule_in_active_tab(rule) {
             cx.notify();
             self.reapply_filters(cx);
         }
@@ -460,88 +437,46 @@ impl LogAnalysisWorkspace {
     /// Toggles active state of a specific rule
     pub fn toggle_rule_active(&mut self, rule_idx: usize, cx: &mut Context<Self>) {
         self.clear_filter_drag_state(cx);
-        if let Some(tab) = self.filter_tabs.get_mut(self.active_tab_index) {
-            if let Some(rule) = tab.filters.get_mut(rule_idx) {
-                rule.active = !rule.active;
-                self.mark_filter_tabs_modified();
-                cx.notify();
-                self.reapply_filters(cx);
-            }
+        if self.filters.toggle_rule_active_in_active_tab(rule_idx) {
+            cx.notify();
+            self.reapply_filters(cx);
         }
     }
 
     /// Deletes a rule from active tab
     pub fn delete_rule(&mut self, rule_idx: usize, cx: &mut Context<Self>) {
-        self.hovered_filter_rule_id = None;
+        self.filters.hovered_rule_id = None;
         self.clear_filter_drag_state(cx);
-        if let Some(tab) = self.filter_tabs.get_mut(self.active_tab_index) {
-            if rule_idx < tab.filters.len() {
-                tab.filters.remove(rule_idx);
-                if remap_editing_index_on_delete(&mut self.filter_edit_modal, rule_idx) {
-                    self.input_focus = InputFocusTarget::None;
-                }
-                self.mark_filter_tabs_modified();
-                cx.notify();
-                self.reapply_filters(cx);
+        if let Some(closed_modal) = self.filters.delete_rule_in_active_tab(rule_idx) {
+            if closed_modal {
+                self.input_focus = InputFocusTarget::None;
             }
+            cx.notify();
+            self.reapply_filters(cx);
         }
     }
 
     /// Moves a rule up in the active tab (earlier evaluation; lower precedence in last-match-wins)
     pub fn move_rule_up(&mut self, rule_idx: usize, cx: &mut Context<Self>) {
         self.clear_filter_drag_state(cx);
-        if let Some(tab) = self.filter_tabs.get_mut(self.active_tab_index) {
-            if rule_idx > 0 && rule_idx < tab.filters.len() {
-                tab.filters.swap(rule_idx, rule_idx - 1);
-                if self.filter_edit_modal.is_open {
-                    if self.filter_edit_modal.editing_index == Some(rule_idx) {
-                        self.filter_edit_modal.editing_index = Some(rule_idx - 1);
-                    } else if self.filter_edit_modal.editing_index == Some(rule_idx - 1) {
-                        self.filter_edit_modal.editing_index = Some(rule_idx);
-                    }
-                }
-                self.mark_filter_tabs_modified();
-                cx.notify();
-                self.reapply_filters(cx);
-            }
+        if self.filters.move_rule_up_in_active_tab(rule_idx) {
+            cx.notify();
+            self.reapply_filters(cx);
         }
     }
 
     /// Moves a rule down in the active tab (later evaluation; higher precedence in last-match-wins)
     pub fn move_rule_down(&mut self, rule_idx: usize, cx: &mut Context<Self>) {
         self.clear_filter_drag_state(cx);
-        if let Some(tab) = self.filter_tabs.get_mut(self.active_tab_index) {
-            if rule_idx + 1 < tab.filters.len() {
-                tab.filters.swap(rule_idx, rule_idx + 1);
-                if self.filter_edit_modal.is_open {
-                    if self.filter_edit_modal.editing_index == Some(rule_idx) {
-                        self.filter_edit_modal.editing_index = Some(rule_idx + 1);
-                    } else if self.filter_edit_modal.editing_index == Some(rule_idx + 1) {
-                        self.filter_edit_modal.editing_index = Some(rule_idx);
-                    }
-                }
-                self.mark_filter_tabs_modified();
-                cx.notify();
-                self.reapply_filters(cx);
-            }
+        if self.filters.move_rule_down_in_active_tab(rule_idx) {
+            cx.notify();
+            self.reapply_filters(cx);
         }
     }
 
     /// Reorders a rule in the active tab from `from_idx` to `to_idx` (last-match-wins precedence).
     pub fn reorder_filter_rule(&mut self, from_idx: usize, to_idx: usize, cx: &mut Context<Self>) {
-        self.clear_filter_drag_state_fields();
-        let moved = self
-            .filter_tabs
-            .get_mut(self.active_tab_index)
-            .is_some_and(|tab| reorder_filter_rule_in_tab(tab, from_idx, to_idx));
-        if moved {
-            if self.filter_edit_modal.is_open {
-                if let Some(ed) = self.filter_edit_modal.editing_index {
-                    self.filter_edit_modal.editing_index =
-                        Some(remap_index_after_move(ed, from_idx, to_idx));
-                }
-            }
-            self.mark_filter_tabs_modified();
+        if self.filters.reorder_rule_in_active_tab(from_idx, to_idx) {
             cx.notify();
             self.reapply_filters(cx);
         } else {
@@ -552,15 +487,9 @@ impl LogAnalysisWorkspace {
     /// Duplicates a rule in active tab
     pub fn duplicate_rule(&mut self, rule_idx: usize, cx: &mut Context<Self>) {
         self.clear_filter_drag_state(cx);
-        if let Some(tab) = self.filter_tabs.get_mut(self.active_tab_index) {
-            if let Some(mut rule) = tab.filters.get(rule_idx).cloned() {
-                rule.id = FilterRule::default().id;
-                tab.filters.insert(rule_idx + 1, rule);
-                remap_editing_index_on_duplicate(&mut self.filter_edit_modal, rule_idx);
-                self.mark_filter_tabs_modified();
-                cx.notify();
-                self.reapply_filters(cx);
-            }
+        if self.filters.duplicate_rule_in_active_tab(rule_idx) {
+            cx.notify();
+            self.reapply_filters(cx);
         }
     }
 
@@ -577,7 +506,7 @@ impl LogAnalysisWorkspace {
         self.modal_pattern_input.update(cx, |input, cx| {
             input.clear(cx);
         });
-        self.filter_edit_modal = FilterEditState {
+        self.filters.edit_modal = FilterEditState {
             is_open: true,
             editing_index: None,
             is_regex: false,
@@ -604,23 +533,26 @@ impl LogAnalysisWorkspace {
         self.bookmarks.note_editing_source_idx = None;
         self.dismiss_tab_rename_modal_if_open();
         self.updater.is_modal_open = false;
-        if let Some(tab) = self.filter_tabs.get(self.active_tab_index) {
+        if let Some(tab) = self.filters.active_tab() {
             if let Some(rule) = tab.filters.get(rule_idx) {
                 let pattern = rule.text.clone();
                 let bg_color_name = rule.bg_color.clone();
                 let fg_color_name = rule.text_color.clone();
+                let is_regex = rule.regex;
+                let is_case_sensitive = rule.case_sensitive;
+                let is_exclude = rule.exclude;
                 self.modal_pattern_input.update(cx, |input, cx| {
                     input.set_text(&pattern, cx);
                 });
-                self.filter_edit_modal = FilterEditState {
+                self.filters.edit_modal = FilterEditState {
                     is_open: true,
                     editing_index: Some(rule_idx),
-                    is_regex: rule.regex,
-                    is_case_sensitive: rule.case_sensitive,
-                    is_exclude: rule.exclude,
+                    is_regex,
+                    is_case_sensitive,
+                    is_exclude,
                     bg_color_name,
                     fg_color_name,
-                    programmatic_text: Some(pattern.clone()),
+                    programmatic_text: Some(pattern),
                     ..Default::default()
                 };
                 self.sync_modal_bg_hex_input(cx);
@@ -633,45 +565,45 @@ impl LogAnalysisWorkspace {
 
     /// Closes filter edit modal
     pub fn close_filter_modal(&mut self, cx: &mut Context<Self>) {
-        self.filter_edit_modal.is_open = false;
-        reset_modal_transient_fields(&mut self.filter_edit_modal);
+        self.filters.close_edit_modal();
         self.input_focus = InputFocusTarget::None;
         cx.notify();
     }
 
     /// Saves filter from modal into tab
     pub fn save_modal_filter(&mut self, cx: &mut Context<Self>) {
-        if !self.filter_edit_modal.is_open {
+        if !self.filters.edit_modal.is_open {
             return;
         }
         self.clear_filter_drag_state(cx);
         let pattern = self.modal_pattern_input.read(cx).text().trim().to_string();
         if let Err(err) = validate_filter_pattern(
             &pattern,
-            self.filter_edit_modal.is_regex,
-            self.filter_edit_modal.is_case_sensitive,
+            self.filters.edit_modal.is_regex,
+            self.filters.edit_modal.is_case_sensitive,
         ) {
-            self.filter_edit_modal.pattern_error = Some(err.clone());
-            self.filter_edit_modal.suggestions_open = false;
-            self.filter_edit_modal.suggestion_index = None;
+            self.filters.edit_modal.pattern_error = Some(err.clone());
+            self.filters.edit_modal.suggestions_open = false;
+            self.filters.edit_modal.suggestion_index = None;
             self.status_text = err.into();
             cx.notify();
             return;
         }
-        self.filter_edit_modal.pattern_error = None;
+        self.filters.edit_modal.pattern_error = None;
 
         let bg_hex_text = self.modal_bg_hex_input.read(cx).text();
         let bg_hex_err = validate_modal_hex_field(&bg_hex_text, true)
             .err()
             .or_else(|| {
-                self.filter_edit_modal
+                self.filters
+                    .edit_modal
                     .bg_hex_invalid
                     .then(|| "Invalid background hex color (expected #RRGGBB)".to_string())
             });
         if let Some(err) = bg_hex_err {
-            self.filter_edit_modal.bg_hex_invalid = true;
-            self.filter_edit_modal.suggestions_open = false;
-            self.filter_edit_modal.suggestion_index = None;
+            self.filters.edit_modal.bg_hex_invalid = true;
+            self.filters.edit_modal.suggestions_open = false;
+            self.filters.edit_modal.suggestion_index = None;
             self.status_text = err.into();
             self.input_focus = InputFocusTarget::ModalBgHex;
             cx.notify();
@@ -682,56 +614,35 @@ impl LogAnalysisWorkspace {
         let fg_hex_err = validate_modal_hex_field(&fg_hex_text, false)
             .err()
             .or_else(|| {
-                self.filter_edit_modal
+                self.filters
+                    .edit_modal
                     .fg_hex_invalid
                     .then(|| "Invalid text hex color (expected #RRGGBB)".to_string())
             });
         if let Some(err) = fg_hex_err {
-            self.filter_edit_modal.fg_hex_invalid = true;
-            self.filter_edit_modal.suggestions_open = false;
-            self.filter_edit_modal.suggestion_index = None;
+            self.filters.edit_modal.fg_hex_invalid = true;
+            self.filters.edit_modal.suggestions_open = false;
+            self.filters.edit_modal.suggestion_index = None;
             self.status_text = err.into();
             self.input_focus = InputFocusTarget::ModalFgHex;
             cx.notify();
             return;
         }
 
-        let bg_color = normalize_modal_hex_color_spec(&self.filter_edit_modal.bg_color_name);
-        let fg_color = normalize_modal_hex_color_spec(&self.filter_edit_modal.fg_color_name);
+        let bg_color = normalize_modal_hex_color_spec(&self.filters.edit_modal.bg_color_name);
+        let fg_color = normalize_modal_hex_color_spec(&self.filters.edit_modal.fg_color_name);
 
         let (hist_regex, hist_case) = (
-            self.filter_edit_modal.is_regex,
-            self.filter_edit_modal.is_case_sensitive,
+            self.filters.edit_modal.is_regex,
+            self.filters.edit_modal.is_case_sensitive,
         );
         let hist_pattern = pattern.clone();
-        if let Some(tab) = self.filter_tabs.get_mut(self.active_tab_index) {
-            if let Some(idx) = self.filter_edit_modal.editing_index {
-                if let Some(existing) = tab.filters.get_mut(idx) {
-                    existing.text = pattern;
-                    existing.regex = self.filter_edit_modal.is_regex;
-                    existing.case_sensitive = self.filter_edit_modal.is_case_sensitive;
-                    existing.exclude = self.filter_edit_modal.is_exclude;
-                    existing.bg_color = bg_color;
-                    existing.text_color = fg_color;
-                }
-            } else {
-                let new_rule = FilterRule {
-                    text: pattern,
-                    regex: self.filter_edit_modal.is_regex,
-                    case_sensitive: self.filter_edit_modal.is_case_sensitive,
-                    exclude: self.filter_edit_modal.is_exclude,
-                    bg_color,
-                    text_color: fg_color,
-                    active: true,
-                    ..Default::default()
-                };
-                tab.filters.push(new_rule);
-            }
-            self.filter_edit_modal.is_open = false;
-            reset_modal_transient_fields(&mut self.filter_edit_modal);
+        if self
+            .filters
+            .save_modal_rule_in_active_tab(pattern, bg_color, fg_color)
+        {
             self.input_focus = InputFocusTarget::None;
             self.record_pattern_history(&hist_pattern, hist_regex, hist_case, cx);
-            self.mark_filter_tabs_modified();
             cx.notify();
             self.reapply_filters(cx);
         }
@@ -743,10 +654,10 @@ impl LogAnalysisWorkspace {
         json_str: String,
         cx: &mut Context<Self>,
     ) {
-        let edit_gen = self.filter_profile_edit_gen;
-        let load_gen = self.filter_profile_load_gen;
-        self.filter_profile_save_gen = self.filter_profile_save_gen.wrapping_add(1);
-        let ui_save_gen = self.filter_profile_save_gen;
+        let edit_gen = self.filters.profile_edit_gen;
+        let load_gen = self.filters.profile_load_gen;
+        self.filters.profile_save_gen = self.filters.profile_save_gen.wrapping_add(1);
+        let ui_save_gen = self.filters.profile_save_gen;
         let (slot, save_gen) = global_filter_save_registry().next_generation_for(&path);
 
         cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
@@ -766,11 +677,11 @@ impl LogAnalysisWorkspace {
                     match write_res {
                         Ok(true) => {
                             if should_mark_profile_clean(
-                                workspace.filter_profile_edit_gen,
+                                workspace.filters.profile_edit_gen,
                                 edit_gen,
-                                workspace.filter_profile_load_gen,
+                                workspace.filters.profile_load_gen,
                                 load_gen,
-                            ) && workspace.filter_profile_save_gen == ui_save_gen
+                            ) && workspace.filters.profile_save_gen == ui_save_gen
                             {
                                 workspace.set_filter_profile_saved(&path);
                             }
@@ -792,11 +703,7 @@ impl LogAnalysisWorkspace {
 
     /// Saves filter profiles directly to the active profile path if known, or falls back to Save As dialog.
     pub fn save_filters(&mut self, parent: Option<&Window>, cx: &mut Context<Self>) {
-        let target_path = resolve_save_target_path(
-            self.active_filter_profile_path.as_deref(),
-            &self.filter_tabs,
-            self.active_tab_index,
-        );
+        let target_path = self.filters.resolve_save_target_path();
 
         if let Some(path) = target_path {
             let Ok(json_str) = self.export_filters_json() else {
@@ -846,9 +753,9 @@ impl LogAnalysisWorkspace {
     /// Loads filter profiles asynchronously from a specific file path on disk
     pub fn load_filters_from_path(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         let path_buf = path.to_path_buf();
-        self.filter_profile_load_gen = self.filter_profile_load_gen.wrapping_add(1);
-        let load_gen = self.filter_profile_load_gen;
-        let edit_gen = self.filter_profile_edit_gen;
+        self.filters.profile_load_gen = self.filters.profile_load_gen.wrapping_add(1);
+        let load_gen = self.filters.profile_load_gen;
+        let edit_gen = self.filters.profile_edit_gen;
         self.status_text = "Loading filter profile...".into();
         cx.notify();
 
@@ -862,8 +769,8 @@ impl LogAnalysisWorkspace {
                     .await;
 
                 let _ = this.update(&mut async_cx, |workspace, cx| {
-                    if workspace.filter_profile_load_gen != load_gen
-                        || workspace.filter_profile_edit_gen != edit_gen
+                    if workspace.filters.profile_load_gen != load_gen
+                        || workspace.filters.profile_edit_gen != edit_gen
                     {
                         return;
                     }
@@ -912,7 +819,7 @@ impl LogAnalysisWorkspace {
 
     /// Prompts user to select and load a filter profile JSON file with modal file dialog
     pub fn prompt_load_filters(&mut self, parent: Option<&Window>, cx: &mut Context<Self>) {
-        let dialog_load_gen = self.filter_profile_load_gen;
+        let dialog_load_gen = self.filters.profile_load_gen;
         let dialog = crate::dialogs::prepare_dialog_with_parent(
             crate::dialogs::build_load_filters_dialog_base(),
             parent,
@@ -928,7 +835,7 @@ impl LogAnalysisWorkspace {
                 if let Some(handle) = file {
                     let path = handle.path().to_path_buf();
                     let _ = this.update(&mut async_cx, |workspace, cx| {
-                        if workspace.filter_profile_load_gen == dialog_load_gen {
+                        if workspace.filters.profile_load_gen == dialog_load_gen {
                             workspace.load_filters_from_path(&path, cx);
                         }
                     });
@@ -940,18 +847,8 @@ impl LogAnalysisWorkspace {
 
     /// Adds a new filter tab (Ctrl+T)
     pub fn add_filter_tab(&mut self, cx: &mut Context<Self>) {
-        self.clear_filter_drag_state_fields();
-        self.dismiss_filter_edit_modal_if_open();
-        self.dismiss_tab_rename_modal_if_open();
-        let new_tab_name = format!("Tab {}", self.filter_tabs.len() + 1);
-        self.filter_tabs.push(FilterTabData {
-            name: new_tab_name.clone(),
-            enabled: true,
-            filters: Vec::new(),
-            ..Default::default()
-        });
-        self.active_tab_index = self.filter_tabs.len() - 1;
-        self.mark_filter_tabs_modified();
+        let new_tab_name = self.filters.add_tab();
+        self.clear_modal_input_focus_if_dismissed();
         self.reapply_filters(cx);
         self.status_text = format!("Added new filter tab: {}", new_tab_name).into();
         cx.notify();
@@ -959,21 +856,15 @@ impl LogAnalysisWorkspace {
 
     /// Deletes the current filter tab (Ctrl+D)
     pub fn delete_current_tab(&mut self, cx: &mut Context<Self>) {
-        self.hovered_filter_rule_id = None;
+        self.filters.hovered_rule_id = None;
         self.clear_filter_drag_state(cx);
-        if self.filter_tabs.len() <= 1 {
+        let Some(removed) = self.filters.delete_active_tab() else {
             self.status_text = "Cannot delete the last remaining filter tab".into();
             cx.notify();
             return;
-        }
+        };
 
-        self.dismiss_filter_edit_modal_if_open();
-        self.dismiss_tab_rename_modal_if_open();
-        let removed = self.filter_tabs.remove(self.active_tab_index);
-        if self.active_tab_index >= self.filter_tabs.len() {
-            self.active_tab_index = self.filter_tabs.len() - 1;
-        }
-        self.mark_filter_tabs_modified();
+        self.clear_modal_input_focus_if_dismissed();
         self.reapply_filters(cx);
         self.status_text = format!("Deleted filter tab: {}", removed.name).into();
         cx.notify();
@@ -981,20 +872,14 @@ impl LogAnalysisWorkspace {
 
     /// Dismisses the tab rename modal without notifying (for mutual exclusivity and tab mutations).
     pub(crate) fn dismiss_tab_rename_modal_if_open(&mut self) {
-        if !self.is_tab_rename_modal_open {
-            return;
-        }
-        self.is_tab_rename_modal_open = false;
-        self.tab_rename_index = None;
-        self.tab_rename_error = None;
-        if self.input_focus == InputFocusTarget::TabRename {
-            self.input_focus = InputFocusTarget::None;
+        if self.filters.dismiss_tab_rename_modal_if_open() {
+            self.clear_modal_input_focus_if_dismissed();
         }
     }
 
     /// Opens the floating Tab Rename modal for `tab_idx`, pre-filling and selecting the current name.
     pub fn open_tab_rename_modal_for_index(&mut self, tab_idx: usize, cx: &mut Context<Self>) {
-        let Some(current_name) = self.filter_tabs.get(tab_idx).map(|t| t.name.clone()) else {
+        let Some(current_name) = self.filters.tabs.get(tab_idx).map(|t| t.name.clone()) else {
             return;
         };
 
@@ -1005,7 +890,7 @@ impl LogAnalysisWorkspace {
         self.bookmarks.is_note_modal_open = false;
         self.bookmarks.note_editing_source_idx = None;
         self.updater.is_modal_open = false;
-        if self.filter_edit_modal.is_open {
+        if self.filters.edit_modal.is_open {
             self.close_filter_modal(cx);
         }
 
@@ -1013,27 +898,19 @@ impl LogAnalysisWorkspace {
             input.set_text(&current_name, cx);
             input.select_all_text(cx);
         });
-        self.tab_rename_error = None;
-        self.tab_rename_index = Some(tab_idx);
-        self.is_tab_rename_modal_open = true;
+        let _ = self.filters.open_tab_rename_modal(tab_idx);
         self.input_focus = InputFocusTarget::TabRename;
         cx.notify();
     }
 
     /// Opens the Tab Rename modal for the currently active filter tab (Ctrl+R).
     pub fn rename_current_tab(&mut self, cx: &mut Context<Self>) {
-        self.open_tab_rename_modal_for_index(self.active_tab_index, cx);
+        self.open_tab_rename_modal_for_index(self.filters.active_tab_index, cx);
     }
 
     /// Closes the Tab Rename modal cleanly.
     pub fn close_tab_rename_modal(&mut self, cx: &mut Context<Self>) {
-        if self.is_tab_rename_modal_open
-            || self.tab_rename_index.is_some()
-            || self.tab_rename_error.is_some()
-        {
-            self.is_tab_rename_modal_open = false;
-            self.tab_rename_index = None;
-            self.tab_rename_error = None;
+        if self.filters.close_tab_rename_modal() {
             if self.input_focus == InputFocusTarget::TabRename {
                 self.input_focus = InputFocusTarget::None;
             }
@@ -1043,46 +920,40 @@ impl LogAnalysisWorkspace {
 
     /// Validates and commits the new tab name from the Tab Rename modal.
     pub fn save_tab_rename(&mut self, cx: &mut Context<Self>) {
-        if !self.is_tab_rename_modal_open {
+        if !self.filters.is_tab_rename_modal_open {
             return;
         }
         let raw = self.tab_rename_input.read(cx).text();
         let validated = match validate_filter_tab_name(&raw) {
             Ok(name) => name,
             Err(err) => {
-                self.tab_rename_error = Some(err);
+                self.filters.tab_rename_error = Some(err);
                 self.input_focus = InputFocusTarget::TabRename;
                 cx.notify();
                 return;
             }
         };
 
-        let Some(tab_idx) = self.tab_rename_index else {
-            self.close_tab_rename_modal(cx);
-            return;
-        };
-        let Some(tab) = self.filter_tabs.get_mut(tab_idx) else {
+        let Some(tab_idx) = self.filters.tab_rename_index else {
             self.close_tab_rename_modal(cx);
             return;
         };
 
-        if tab.name == validated {
-            self.close_tab_rename_modal(cx);
-            return;
+        match self.filters.rename_tab(tab_idx, validated) {
+            TabRenameOutcome::NoSuchTab | TabRenameOutcome::Unchanged => {
+                self.close_tab_rename_modal(cx);
+            }
+            TabRenameOutcome::Renamed(name) => {
+                self.status_text = format!("Renamed tab to: {}", name).into();
+                self.close_tab_rename_modal(cx);
+            }
         }
-
-        tab.name = validated.clone();
-        self.mark_filter_tabs_modified();
-        self.status_text = format!("Renamed tab to: {}", validated).into();
-        self.close_tab_rename_modal(cx);
     }
 
     /// Toggles active state of a whole tab
     pub fn toggle_tab_enabled(&mut self, tab_idx: usize, cx: &mut Context<Self>) {
         self.clear_filter_drag_state(cx);
-        if let Some(tab) = self.filter_tabs.get_mut(tab_idx) {
-            tab.enabled = !tab.enabled;
-            self.mark_filter_tabs_modified();
+        if self.filters.toggle_tab_enabled(tab_idx) {
             self.reapply_filters(cx);
             cx.notify();
         }
@@ -1090,12 +961,10 @@ impl LogAnalysisWorkspace {
 
     /// Switches active filter tab
     pub fn select_tab(&mut self, tab_idx: usize, cx: &mut Context<Self>) {
-        self.hovered_filter_rule_id = None;
+        self.filters.hovered_rule_id = None;
         self.clear_filter_drag_state(cx);
-        if tab_idx < self.filter_tabs.len() {
-            self.dismiss_filter_edit_modal_if_open();
-            self.dismiss_tab_rename_modal_if_open();
-            self.active_tab_index = tab_idx;
+        if self.filters.select_tab(tab_idx) {
+            self.clear_modal_input_focus_if_dismissed();
             cx.notify();
         }
     }

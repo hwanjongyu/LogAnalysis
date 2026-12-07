@@ -154,9 +154,10 @@ impl LogAnalysisWorkspace {
     /// Adds or toggles a quick filter rule directly from a facet tag chip
     pub fn add_facet_filter(&mut self, tag: &str, is_exclude: bool, cx: &mut Context<Self>) {
         self.clear_filter_drag_state_fields();
-        if let Some(tab) = self.filter_tabs.get_mut(self.active_tab_index) {
-            let status = apply_facet_filter_to_tab(tab, tag, is_exclude);
-            self.mark_filter_tabs_modified();
+        if let Some(status) = self
+            .filters
+            .apply_facet_filter_in_active_tab(tag, is_exclude)
+        {
             self.status_text = status.into();
             self.reapply_filters(cx);
             cx.notify();

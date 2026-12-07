@@ -1,6 +1,7 @@
 pub mod adb;
 pub mod bookmarks;
 pub mod command_palette;
+pub mod filter;
 pub mod filter_dock;
 pub mod line_detail;
 pub mod search;
@@ -11,6 +12,7 @@ pub mod viewport_scroll;
 pub use adb::AdbController;
 pub use bookmarks::BookmarkController;
 pub use command_palette::CommandPaletteController;
+pub use filter::FilterController;
 pub use filter_dock::FilterDockController;
 pub use line_detail::LineDetailController;
 pub use search::SearchController;

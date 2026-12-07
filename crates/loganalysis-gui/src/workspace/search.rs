@@ -139,7 +139,7 @@ impl LogAnalysisWorkspace {
         let generation = self.search_ctrl.cancel_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let cancel_token = self.search_ctrl.cancel_gen.clone();
         let snapshot_source_gen = self.primary_source_gen;
-        let snapshot_filter_gen = self.filter_cancel_gen.load(Ordering::SeqCst);
+        let snapshot_filter_gen = self.filters.current_cancel_gen();
         let snapshot_total_trimmed = source.total_trimmed();
 
         cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
@@ -164,7 +164,7 @@ impl LogAnalysisWorkspace {
                 let _ = this.update(&mut async_cx, |workspace, cx| {
                     let current_search_gen =
                         workspace.search_ctrl.cancel_gen.load(Ordering::SeqCst);
-                    let current_filter_gen = workspace.filter_cancel_gen.load(Ordering::SeqCst);
+                    let current_filter_gen = workspace.filters.current_cancel_gen();
                     let current_total_trimmed =
                         workspace.log_source.as_ref().map(|s| s.total_trimmed());
                     if !is_search_result_current(
