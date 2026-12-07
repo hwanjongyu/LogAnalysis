@@ -49,12 +49,14 @@ use crate::components::text_input::{TextInput, TextInputEvent};
 use crate::controllers::{
     AdbController, BookmarkController, CommandPaletteController, FilterDockController,
     LineDetailController, SearchController, SplitViewController, UpdaterController,
+    ViewportScrollController,
 };
 use crate::selection::SelectionModel;
 use crate::theme::Theme;
 use crate::types::{
     AdbStreamState, BookmarkDrawerState, CommandPaletteState, FilterDockState, FilterDropTarget,
     FilterEditState, InputFocusTarget, LineDetailState, SearchState, SplitViewState, UpdaterState,
+    ViewportScrollState,
 };
 
 /// Default workspace visibility/mode flags applied on workspace initialization.
@@ -138,15 +140,7 @@ pub struct LogAnalysisWorkspace {
     pub(crate) pattern_history_gen: u64,
     pub(crate) is_dark_theme: bool,
     pub(crate) full_line_display: bool,
-    pub(crate) is_dragging_scrollbar: bool,
-    pub(crate) is_dragging_secondary_scrollbar: bool,
-    pub(crate) is_dragging_h_scrollbar: bool,
-    pub(crate) is_dragging_secondary_h_scrollbar: bool,
-    pub(crate) h_scrollbar_drag_grab_offset: Option<f32>,
-    pub(crate) h_scrollbar_track_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
-    pub(crate) secondary_h_scrollbar_track_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
-    pub(crate) primary_last_clamped_scroll_y: std::rc::Rc<std::cell::Cell<f32>>,
-    pub(crate) secondary_last_clamped_scroll_y: std::rc::Rc<std::cell::Cell<f32>>,
+    pub(crate) viewport_scroll: ViewportScrollController,
     pub is_overflow_menu_open: bool,
     pub is_zen_mode: bool,
 
@@ -551,17 +545,7 @@ impl LogAnalysisWorkspace {
             pattern_history_gen: 0,
             is_dark_theme: false,
             full_line_display: WORKSPACE_DEFAULTS.full_line_display,
-            is_dragging_scrollbar: false,
-            is_dragging_secondary_scrollbar: false,
-            is_dragging_h_scrollbar: false,
-            is_dragging_secondary_h_scrollbar: false,
-            h_scrollbar_drag_grab_offset: None,
-            h_scrollbar_track_bounds: std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
-            secondary_h_scrollbar_track_bounds: std::rc::Rc::new(std::cell::Cell::new(
-                Bounds::default(),
-            )),
-            primary_last_clamped_scroll_y: std::rc::Rc::new(std::cell::Cell::new(0.0)),
-            secondary_last_clamped_scroll_y: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            viewport_scroll: ViewportScrollController::new(),
             is_overflow_menu_open: false,
             is_zen_mode: WORKSPACE_DEFAULTS.is_zen_mode,
             line_detail: LineDetailController::new(),
@@ -627,6 +611,11 @@ impl LogAnalysisWorkspace {
     /// Returns a snapshot of Stage 1 Auto-Updater controller state.
     pub fn updater_state(&self) -> UpdaterState {
         self.updater.state()
+    }
+
+    /// Returns a snapshot of primary and secondary viewport scroll controller state.
+    pub fn viewport_scroll_state(&self) -> ViewportScrollState {
+        self.viewport_scroll.state()
     }
 
     /// Collects all active filter rules across enabled filter tabs.
@@ -1526,7 +1515,7 @@ impl LogAnalysisWorkspace {
         if let Some((target_top_idx, max_top_idx)) =
             scroll_handle_to_mouse_y(&self.scroll_handle, row_count, self.font_size, mouse_y)
         {
-            self.primary_last_clamped_scroll_y.set(
+            self.viewport_scroll.primary_last_clamped_scroll_y.set(
                 crate::components::log_view::read_clamped_vertical_scroll_y(&self.scroll_handle),
             );
             if self.adb.is_streaming {
@@ -1562,7 +1551,7 @@ impl LogAnalysisWorkspace {
         )
         .is_some()
         {
-            self.secondary_last_clamped_scroll_y.set(
+            self.viewport_scroll.secondary_last_clamped_scroll_y.set(
                 crate::components::log_view::read_clamped_vertical_scroll_y(
                     &self.secondary_scroll_handle,
                 ),
@@ -1581,14 +1570,12 @@ impl LogAnalysisWorkspace {
         if !self.full_line_display {
             return;
         }
-        let (handle, track_cell) = if is_primary {
-            (&self.scroll_handle, &self.h_scrollbar_track_bounds)
+        let handle = if is_primary {
+            &self.scroll_handle
         } else {
-            (
-                &self.secondary_scroll_handle,
-                &self.secondary_h_scrollbar_track_bounds,
-            )
+            &self.secondary_scroll_handle
         };
+        let track_cell = self.viewport_scroll.h_track_bounds_cell(is_primary);
 
         let snapshot = crate::components::log_view::read_h_scroll_render_snapshot(handle, true);
         let Some(metrics) = crate::components::log_view::compute_horizontal_scrollbar_metrics(
@@ -1618,7 +1605,7 @@ impl LogAnalysisWorkspace {
             track_left,
             track_width,
             metrics.thumb_width,
-            self.h_scrollbar_drag_grab_offset,
+            self.viewport_scroll.h_scrollbar_drag_grab_offset,
             metrics.max_scroll_x,
         );
         let cur = state.base_handle.offset();
@@ -1660,21 +1647,10 @@ impl LogAnalysisWorkspace {
 
     /// Clears all active vertical/horizontal scrollbar drag flags, returning `true` if any changed.
     pub(crate) fn clear_scrollbar_drag_flags(&mut self) -> bool {
-        let had_drag = self.is_dragging_scrollbar
-            || self.is_dragging_secondary_scrollbar
-            || self.is_dragging_h_scrollbar
-            || self.is_dragging_secondary_h_scrollbar
-            || self.is_dragging_recent_scrollbar
-            || self.h_scrollbar_drag_grab_offset.is_some();
-        if had_drag {
-            self.is_dragging_scrollbar = false;
-            self.is_dragging_secondary_scrollbar = false;
-            self.is_dragging_h_scrollbar = false;
-            self.is_dragging_secondary_h_scrollbar = false;
-            self.is_dragging_recent_scrollbar = false;
-            self.h_scrollbar_drag_grab_offset = None;
-        }
-        had_drag
+        clear_all_scrollbar_drag_flags(
+            &mut self.viewport_scroll,
+            &mut self.is_dragging_recent_scrollbar,
+        )
     }
 
     /// Toggles between Light and Dark theme (Ctrl+U / F10)
@@ -1699,9 +1675,7 @@ impl LogAnalysisWorkspace {
         if !self.full_line_display {
             reset_horizontal_scroll_offset(&self.scroll_handle);
             reset_horizontal_scroll_offset(&self.secondary_scroll_handle);
-            self.is_dragging_h_scrollbar = false;
-            self.is_dragging_secondary_h_scrollbar = false;
-            self.h_scrollbar_drag_grab_offset = None;
+            self.viewport_scroll.reset_horizontal_drag();
         }
         self.status_text = if self.full_line_display {
             "Full Line Display: ON (Horizontal scroll enabled)".into()
@@ -1826,7 +1800,9 @@ impl LogAnalysisWorkspace {
         let cur = state.base_handle.offset();
         state.base_handle.set_offset(point(cur.x, px(next_y)));
         drop(state);
-        self.primary_last_clamped_scroll_y.set(next_y);
+        self.viewport_scroll
+            .primary_last_clamped_scroll_y
+            .set(next_y);
     }
 
     /// Sets ADB smart auto-scroll state, jumping to the latest visible line and clearing
@@ -1929,10 +1905,7 @@ impl LogAnalysisWorkspace {
             .borrow()
             .base_handle
             .set_offset(Point::default());
-        self.primary_last_clamped_scroll_y.set(0.0);
-        self.is_dragging_scrollbar = false;
-        self.is_dragging_h_scrollbar = false;
-        self.h_scrollbar_drag_grab_offset = None;
+        self.viewport_scroll.reset_primary();
         self.line_detail.reset_for_source_switch();
         self.line_detail_scroll_handle.set_offset(Point::default());
     }
@@ -2234,6 +2207,17 @@ pub(crate) fn should_auto_sample_facets(
     line_count: usize,
 ) -> bool {
     !has_auto_sampled_facets && facet_tags_empty && line_count >= 100
+}
+
+/// Clears all active viewport and recent-workspaces scrollbar drag flags eagerly,
+/// returning `true` if any drag state was active.
+pub(crate) fn clear_all_scrollbar_drag_flags(
+    viewport_scroll: &mut ViewportScrollController,
+    is_dragging_recent_scrollbar: &mut bool,
+) -> bool {
+    let cleared_viewport = viewport_scroll.clear_drag_flags();
+    let cleared_recent = std::mem::take(is_dragging_recent_scrollbar);
+    cleared_viewport || cleared_recent
 }
 
 /// Resets derived controllers, selection, bookmarks, facet scan flag, and cancellation tokens
@@ -3142,5 +3126,48 @@ mod tests {
         assert!(!should_snap_auto_scroll_on_down_key(true, true, 9, 10));
         assert!(!should_snap_auto_scroll_on_down_key(true, false, 8, 10));
         assert!(!should_snap_auto_scroll_on_down_key(false, false, 9, 10));
+    }
+
+    #[test]
+    fn test_clear_all_scrollbar_drag_flags_clears_recent_even_when_viewport_active() {
+        use super::clear_all_scrollbar_drag_flags;
+        use crate::controllers::ViewportScrollController;
+
+        let mut viewport_scroll = ViewportScrollController::new();
+        let mut is_dragging_recent = false;
+
+        // Nothing active -> returns false
+        assert!(!clear_all_scrollbar_drag_flags(
+            &mut viewport_scroll,
+            &mut is_dragging_recent
+        ));
+        assert!(!is_dragging_recent);
+
+        // Both viewport_scroll and is_dragging_recent_scrollbar active -> clears BOTH (no short-circuit)
+        viewport_scroll.start_vertical_drag(true);
+        viewport_scroll.start_horizontal_drag(false, 14.0);
+        is_dragging_recent = true;
+        assert!(clear_all_scrollbar_drag_flags(
+            &mut viewport_scroll,
+            &mut is_dragging_recent
+        ));
+        assert!(!viewport_scroll.is_dragging_vertical(true));
+        assert!(!viewport_scroll.is_dragging_horizontal(false));
+        assert_eq!(viewport_scroll.h_scrollbar_drag_grab_offset, None);
+        assert!(!is_dragging_recent);
+
+        // Only is_dragging_recent_scrollbar active -> clears it and returns true
+        is_dragging_recent = true;
+        assert!(clear_all_scrollbar_drag_flags(
+            &mut viewport_scroll,
+            &mut is_dragging_recent
+        ));
+        assert!(!is_dragging_recent);
+
+        // Subsequent call -> returns false
+        assert!(!clear_all_scrollbar_drag_flags(
+            &mut viewport_scroll,
+            &mut is_dragging_recent
+        ));
     }
 }

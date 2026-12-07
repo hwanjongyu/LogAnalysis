@@ -52,10 +52,7 @@ impl LogAnalysisWorkspace {
             self.copy_generation = self.copy_generation.wrapping_add(1);
             self.split_view.active_pane_is_secondary = false;
             self.secondary_selection.clear();
-            self.secondary_last_clamped_scroll_y.set(0.0);
-            self.is_dragging_secondary_scrollbar = false;
-            self.is_dragging_secondary_h_scrollbar = false;
-            self.h_scrollbar_drag_grab_offset = None;
+            self.viewport_scroll.reset_secondary();
             self.reset_line_detail_scroll_if_line_changed();
             self.status_text = "Split View disabled".into();
         }
@@ -133,10 +130,7 @@ impl LogAnalysisWorkspace {
             .borrow()
             .base_handle
             .set_offset(Point::default());
-        self.secondary_last_clamped_scroll_y.set(0.0);
-        self.is_dragging_secondary_scrollbar = false;
-        self.is_dragging_secondary_h_scrollbar = false;
-        self.h_scrollbar_drag_grab_offset = None;
+        self.viewport_scroll.reset_secondary();
         self.reset_line_detail_scroll_if_line_changed();
         self.split_view.is_split_view = true;
 

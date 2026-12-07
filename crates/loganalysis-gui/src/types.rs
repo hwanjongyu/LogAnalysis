@@ -181,6 +181,20 @@ pub struct UpdaterState {
     pub dismissed_update_toast_tag: Option<String>,
 }
 
+/// Sub-state snapshot for primary and secondary log viewport scrollbars.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewportScrollState {
+    pub is_dragging_scrollbar: bool,
+    pub is_dragging_secondary_scrollbar: bool,
+    pub is_dragging_h_scrollbar: bool,
+    pub is_dragging_secondary_h_scrollbar: bool,
+    pub h_scrollbar_drag_grab_offset: Option<f32>,
+    pub h_scrollbar_track_bounds: gpui::Bounds<gpui::Pixels>,
+    pub secondary_h_scrollbar_track_bounds: gpui::Bounds<gpui::Pixels>,
+    pub primary_last_clamped_scroll_y: f32,
+    pub secondary_last_clamped_scroll_y: f32,
+}
+
 /// Drag payload transferred while reordering filter rules inside the Filter Dock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DraggedFilterRule {

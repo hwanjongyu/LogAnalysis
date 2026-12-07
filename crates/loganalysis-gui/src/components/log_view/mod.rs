@@ -1469,14 +1469,12 @@ fn render_log_list(
 
     list = list.on_scroll_wheel(
         cx.listener(move |this, event: &ScrollWheelEvent, window, cx| {
-            let (handle, last_clamped_y_cell) = if is_primary {
-                (&this.scroll_handle, &this.primary_last_clamped_scroll_y)
+            let handle = if is_primary {
+                &this.scroll_handle
             } else {
-                (
-                    &this.secondary_scroll_handle,
-                    &this.secondary_last_clamped_scroll_y,
-                )
+                &this.secondary_scroll_handle
             };
+            let last_clamped_y_cell = this.viewport_scroll.last_clamped_scroll_y_cell(is_primary);
             if !this.full_line_display || !event.modifiers.shift {
                 let clamped_y = read_clamped_vertical_scroll_y(handle);
                 last_clamped_y_cell.set(clamped_y);
@@ -1567,11 +1565,7 @@ fn render_log_list(
         Vec::new()
     };
 
-    let is_dragging = if is_primary {
-        workspace.is_dragging_scrollbar
-    } else {
-        workspace.is_dragging_secondary_scrollbar
-    };
+    let is_dragging = workspace.viewport_scroll.is_dragging_vertical(is_primary);
     let scrollbar_thumb_color = if is_dragging {
         theme.accent
     } else if workspace.is_dark_theme {
@@ -1605,7 +1599,7 @@ fn render_log_list(
         scrollbar_track = scrollbar_track.on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, event: &MouseDownEvent, _window, cx| {
-                this.is_dragging_scrollbar = true;
+                this.viewport_scroll.start_vertical_drag(true);
                 this.scroll_to_ratio_from_mouse_y(event.position.y, cx);
                 cx.notify();
             }),
@@ -1614,7 +1608,7 @@ fn render_log_list(
         scrollbar_track = scrollbar_track.on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, event: &MouseDownEvent, _window, cx| {
-                this.is_dragging_secondary_scrollbar = true;
+                this.viewport_scroll.start_vertical_drag(false);
                 this.scroll_secondary_to_ratio_from_mouse_y(event.position.y, cx);
                 cx.notify();
             }),
@@ -1639,11 +1633,10 @@ fn render_log_list(
     let scroll_handle_for_prepaint = scroll_handle.clone();
     let weak_for_prepaint = weak_self.clone();
     let full_line_for_prepaint = workspace.full_line_display;
-    let last_clamped_y_cell = if is_primary {
-        workspace.primary_last_clamped_scroll_y.clone()
-    } else {
-        workspace.secondary_last_clamped_scroll_y.clone()
-    };
+    let last_clamped_y_cell = workspace
+        .viewport_scroll
+        .last_clamped_scroll_y_cell(is_primary)
+        .clone();
 
     let list_and_scrollbar = div()
         .flex_1()
@@ -1683,11 +1676,7 @@ fn render_log_list(
             } else {
                 "secondary-h-scrollbar-thumb"
             };
-            let is_h_dragging = if is_primary {
-                workspace.is_dragging_h_scrollbar
-            } else {
-                workspace.is_dragging_secondary_h_scrollbar
-            };
+            let is_h_dragging = workspace.viewport_scroll.is_dragging_horizontal(is_primary);
             let h_thumb_color = if is_h_dragging {
                 theme.accent
             } else if workspace.is_dark_theme {
@@ -1695,11 +1684,10 @@ fn render_log_list(
             } else {
                 rgba(0x00000038)
             };
-            let track_bounds_cell = if is_primary {
-                workspace.h_scrollbar_track_bounds.clone()
-            } else {
-                workspace.secondary_h_scrollbar_track_bounds.clone()
-            };
+            let track_bounds_cell = workspace
+                .viewport_scroll
+                .h_track_bounds_cell(is_primary)
+                .clone();
             let track_bounds_for_prepaint = track_bounds_cell.clone();
             let track_bounds_for_click = track_bounds_cell;
             let handle_for_click = scroll_handle.clone();
@@ -1744,12 +1732,8 @@ fn render_log_list(
                                     } else {
                                         thumb_width * 0.5
                                     };
-                                this.h_scrollbar_drag_grab_offset = Some(grab_offset);
-                                if is_primary {
-                                    this.is_dragging_h_scrollbar = true;
-                                } else {
-                                    this.is_dragging_secondary_h_scrollbar = true;
-                                }
+                                this.viewport_scroll
+                                    .start_horizontal_drag(is_primary, grab_offset);
                                 this.scroll_h_to_mouse_x(is_primary, event.position.x, cx);
                                 cx.notify();
                             }),

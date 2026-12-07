@@ -353,16 +353,16 @@ impl Render for LogAnalysisWorkspace {
                     if this.line_detail.is_resizing {
                         this.update_resizing_line_detail(event.position, cx);
                     }
-                    if this.is_dragging_scrollbar {
+                    if this.viewport_scroll.is_dragging_scrollbar {
                         this.scroll_to_ratio_from_mouse_y(event.position.y, cx);
                     }
-                    if this.is_dragging_secondary_scrollbar {
+                    if this.viewport_scroll.is_dragging_secondary_scrollbar {
                         this.scroll_secondary_to_ratio_from_mouse_y(event.position.y, cx);
                     }
-                    if this.is_dragging_h_scrollbar {
+                    if this.viewport_scroll.is_dragging_h_scrollbar {
                         this.scroll_h_to_mouse_x(true, event.position.x, cx);
                     }
-                    if this.is_dragging_secondary_h_scrollbar {
+                    if this.viewport_scroll.is_dragging_secondary_h_scrollbar {
                         this.scroll_h_to_mouse_x(false, event.position.x, cx);
                     }
                     if this.is_dragging_recent_scrollbar {

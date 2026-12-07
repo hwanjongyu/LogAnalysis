@@ -6,6 +6,7 @@ pub mod line_detail;
 pub mod search;
 pub mod split_view;
 pub mod updater;
+pub mod viewport_scroll;
 
 pub use adb::AdbController;
 pub use bookmarks::BookmarkController;
@@ -15,3 +16,4 @@ pub use line_detail::LineDetailController;
 pub use search::SearchController;
 pub use split_view::SplitViewController;
 pub use updater::UpdaterController;
+pub use viewport_scroll::ViewportScrollController;
