@@ -285,7 +285,7 @@ impl FilterController {
         let Some(tab) = self.tabs.get_mut(self.active_tab_index) else {
             return false;
         };
-        if rule_idx + 1 >= tab.filters.len() {
+        if rule_idx.saturating_add(1) >= tab.filters.len() {
             return false;
         }
         tab.filters.swap(rule_idx, rule_idx + 1);

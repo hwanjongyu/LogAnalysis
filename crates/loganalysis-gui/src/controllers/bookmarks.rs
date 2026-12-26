@@ -38,14 +38,22 @@ impl BookmarkController {
         self.note_editing_source_idx = None;
     }
 
-    /// Toggles bookmark at a given source index.
+    /// Toggles bookmark at a given source index, clamping `drawer_selected_index` on removal.
     pub fn toggle_bookmark(
         &mut self,
         source_idx: usize,
         text: String,
         severity: LineSeverity,
     ) -> bool {
-        self.manager.toggle(source_idx, text, severity)
+        let added = self.manager.toggle(source_idx, text, severity);
+        if !added {
+            self.drawer_selected_index =
+                crate::modals::bookmark_drawer::clamp_drawer_selected_index(
+                    self.drawer_selected_index,
+                    self.manager.len(),
+                );
+        }
+        added
     }
 
     /// Clears all bookmarks.
