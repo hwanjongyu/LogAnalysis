@@ -1,16 +1,16 @@
 pub mod line_detail;
 pub mod onboarding;
+mod row;
 pub mod scroll_math;
+mod scrollbar;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use loganalysis_core::{parse_column_line_auto, LineSeverity};
 
 use crate::components::find_bar::render_find_bar;
 use crate::components::tooltip::render_tooltip;
 use crate::workspace::LogAnalysisWorkspace;
 
-pub(crate) use line_detail::safe_render_row_line_text;
 pub use line_detail::{
     format_line_detail_text, is_meaningful_json_value, truncate_inline_row_text,
     LineDetailFormatted, LINE_DETAIL_JSON_PARSE_MAX_BYTES, LINE_DETAIL_RENDER_MAX_BYTES,
@@ -19,6 +19,8 @@ pub use line_detail::{
 };
 use line_detail::{render_line_detail_panel, render_line_detail_splitter};
 use onboarding::{render_onboarding_empty_state, render_secondary_empty_state};
+pub use row::{compute_highlight_ranges, render_highlighted_text};
+use row::{render_column_header, render_log_row, LogRowRenderContext};
 pub(crate) use scroll_math::read_clamped_vertical_scroll_y;
 pub use scroll_math::{
     aligned_list_and_scrollbar_height, aligned_list_and_scrollbar_height_with_hscroll,
@@ -38,6 +40,7 @@ pub use scroll_math::{
     RECENT_WORKSPACE_LIST_BOTTOM_PAD_PX, RECENT_WORKSPACE_ROW_ESTIMATE_PX,
     RECENT_WORKSPACE_ROW_GAP_PX, RECENT_WORKSPACE_ROW_HEIGHT_PX, SCROLLBAR_TRACK_WIDTH_PX,
 };
+use scrollbar::{render_horizontal_scrollbar_row, render_vertical_scrollbar_track};
 
 /// Computes the rendered log row height in logical pixels for a given `font_size`.
 #[inline]
@@ -798,243 +801,6 @@ fn render_pane_content(
     }
 }
 
-/// Computes match highlight byte ranges (capped at 32 per line) for `text`.
-pub fn compute_highlight_ranges(
-    text: &str,
-    search_matcher: &Option<std::sync::Arc<loganalysis_core::CompiledMatcher>>,
-) -> Vec<std::ops::Range<usize>> {
-    match search_matcher {
-        Some(matcher) => matcher.find_match_ranges(text, 32),
-        None => Vec::new(),
-    }
-}
-
-/// Helper to render text with search match highlighting with zero unnecessary string allocations
-pub fn render_highlighted_text(
-    text_content: SharedString,
-    search_matcher: &Option<std::sync::Arc<loganalysis_core::CompiledMatcher>>,
-    highlight_style: HighlightStyle,
-) -> AnyElement {
-    let ranges = compute_highlight_ranges(text_content.as_ref(), search_matcher);
-    if !ranges.is_empty() {
-        let highlights = ranges.into_iter().map(|r| (r, highlight_style));
-        StyledText::new(text_content)
-            .with_highlights(highlights)
-            .into_any_element()
-    } else {
-        text_content.into_any_element()
-    }
-}
-
-fn render_unstructured_line_content(
-    text: SharedString,
-    search_matcher: &Option<std::sync::Arc<loganalysis_core::CompiledMatcher>>,
-    highlight_style: HighlightStyle,
-    border_color: Rgba,
-    stack_indent_px: f32,
-    normal_px: f32,
-    clip_overflow: bool,
-) -> Div {
-    let trimmed = text.as_ref().trim_start();
-    let is_stack_trace = trimmed.starts_with("at ")
-        || trimmed.starts_with("Caused by:")
-        || trimmed.starts_with("...");
-    div()
-        .flex_1()
-        .when(is_stack_trace, |s| {
-            s.pl(px(stack_indent_px))
-                .border_l_2()
-                .border_color(border_color)
-        })
-        .when(!is_stack_trace, |s| s.px(px(normal_px)))
-        .whitespace_nowrap()
-        .when(clip_overflow, |s| s.overflow_hidden())
-        .child(render_highlighted_text(
-            text,
-            search_matcher,
-            highlight_style,
-        ))
-}
-
-fn push_heatmap_tick(
-    ticks: &mut Vec<Div>,
-    start: usize,
-    count: usize,
-    run_sev: LineSeverity,
-    bucket_step: f32,
-) {
-    let (color, opacity) = match run_sev {
-        LineSeverity::Error => (rgb(0xef4444), 0.95),
-        LineSeverity::Warning => (rgb(0xf59e0b), 0.90),
-        LineSeverity::RuleMatch => (rgb(0x3b82f6), 0.75),
-        LineSeverity::Normal => (rgb(0x000000), 0.0),
-    };
-    let top_pos = (start as f32) * bucket_step;
-    let tick_h = ((count as f32) * bucket_step).max(2.5);
-    ticks.push(
-        div()
-            .absolute()
-            .left(px(1.5))
-            .right(px(1.5))
-            .top(px(top_pos))
-            .h(px(tick_h))
-            .rounded_xs()
-            .bg(color)
-            .opacity(opacity),
-    );
-}
-
-fn build_heatmap_ticks(
-    heatmap: Option<&loganalysis_core::HeatmapData>,
-    track_height: f32,
-) -> Vec<Div> {
-    let Some(heatmap) = heatmap else {
-        return Vec::new();
-    };
-    let total_buckets = heatmap.buckets.len() as f32;
-    if track_height <= 0.0 || total_buckets <= 0.0 {
-        return Vec::new();
-    }
-
-    let bucket_step = track_height / total_buckets;
-    let mut ticks = Vec::new();
-    let mut current_run: Option<(usize, usize, LineSeverity)> = None;
-
-    for (idx, bucket) in heatmap.buckets.iter().enumerate() {
-        let severity = bucket
-            .dominant_severity()
-            .filter(|&s| s != LineSeverity::Normal);
-        match (current_run, severity) {
-            (Some((start, count, run_sev)), Some(sev)) if run_sev == sev => {
-                current_run = Some((start, count + 1, run_sev));
-            }
-            (Some((start, count, run_sev)), other) => {
-                push_heatmap_tick(&mut ticks, start, count, run_sev, bucket_step);
-                current_run = other.map(|sev| (idx, 1, sev));
-            }
-            (None, Some(sev)) => {
-                current_run = Some((idx, 1, sev));
-            }
-            (None, None) => {}
-        }
-    }
-
-    if let Some((start, count, run_sev)) = current_run {
-        push_heatmap_tick(&mut ticks, start, count, run_sev, bucket_step);
-    }
-
-    ticks
-}
-
-/// Column Header Bar for Structured Column Grid View
-fn render_column_header(
-    theme: crate::theme::Theme,
-    scroll_x: f32,
-    is_merged: bool,
-) -> impl IntoElement {
-    div()
-        .h_full()
-        .min_w_full()
-        .when(scroll_x < 0.0, |s| s.ml(px(scroll_x)))
-        .flex()
-        .flex_row()
-        .items_center()
-        .text_size(px(10.5))
-        .font_weight(FontWeight::BOLD)
-        .text_color(theme.text_muted)
-        // Line Gutter Header (64px)
-        .child(
-            div()
-                .w(px(64.0))
-                .h_full()
-                .flex_shrink_0()
-                .px(px(4.0))
-                .border_r_1()
-                .border_color(theme.border_subtle)
-                .flex()
-                .items_center()
-                .justify_end()
-                .child("Line"),
-        )
-        // Merged Source Header (76px, only in Merged Logs mode)
-        .when(is_merged, |s| {
-            s.child(
-                div()
-                    .w(px(76.0))
-                    .h_full()
-                    .flex_shrink_0()
-                    .px(px(4.0))
-                    .border_r_1()
-                    .border_color(theme.border_subtle)
-                    .flex()
-                    .items_center()
-                    .child("Source"),
-            )
-        })
-        // Time Header (135px)
-        .child(
-            div()
-                .w(px(135.0))
-                .h_full()
-                .flex_shrink_0()
-                .px(px(6.0))
-                .border_r_1()
-                .border_color(theme.border_subtle)
-                .flex()
-                .items_center()
-                .child("Time"),
-        )
-        // Level Header (36px)
-        .child(
-            div()
-                .w(px(36.0))
-                .h_full()
-                .flex_shrink_0()
-                .border_r_1()
-                .border_color(theme.border_subtle)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child("Lvl"),
-        )
-        // PID/TID Header (85px)
-        .child(
-            div()
-                .w(px(85.0))
-                .h_full()
-                .flex_shrink_0()
-                .px(px(6.0))
-                .border_r_1()
-                .border_color(theme.border_subtle)
-                .flex()
-                .items_center()
-                .child("PID / TID"),
-        )
-        // Tag Header (130px)
-        .child(
-            div()
-                .w(px(130.0))
-                .h_full()
-                .flex_shrink_0()
-                .px(px(6.0))
-                .border_r_1()
-                .border_color(theme.border_subtle)
-                .flex()
-                .items_center()
-                .child("Tag"),
-        )
-        // Message Header (flex-1)
-        .child(
-            div()
-                .flex_1()
-                .h_full()
-                .px(px(8.0))
-                .flex()
-                .items_center()
-                .child("Message"),
-        )
-}
-
 /// Renders the virtualized uniform list for either pane
 fn render_log_list(
     workspace: &LogAnalysisWorkspace,
@@ -1121,337 +887,27 @@ fn render_log_list(
             .map(|w| w.full_line_display)
             .unwrap_or(full_line_display_fallback);
 
+        let row_ctx = LogRowRenderContext {
+            ws,
+            filter_res,
+            source,
+            sel_model,
+            search_matcher,
+            theme,
+            row_theme,
+            highlight_style,
+            font_size,
+            row_height,
+            is_primary,
+            is_dark_theme,
+            is_col_view,
+            full_line_display,
+            source_is_truncated,
+            weak_handle: weak_handle.clone(),
+        };
+
         range
-            .map(|idx| {
-                let (real_idx, text): (Option<usize>, SharedString) =
-                    if let (Some(res), Some(src)) = (filter_res, source) {
-                        if let Some(r_idx) = crate::selection::resolve_selected_source_idx(
-                            &res.visible_indices,
-                            Some(idx),
-                        ) {
-                            let t: SharedString =
-                                safe_render_row_line_text(Some(src), r_idx, source_is_truncated);
-                            (Some(r_idx), t)
-                        } else {
-                            (None, SharedString::default())
-                        }
-                    } else {
-                        (None, SharedString::default())
-                    };
-
-                let is_bookmarked = if is_primary {
-                    real_idx
-                        .and_then(|r| ws.map(|w| w.bookmarks.is_bookmarked(r)))
-                        .unwrap_or(false)
-                } else {
-                    false
-                };
-
-                let (bg_color, style_opt) = if let Some(res) = filter_res {
-                    if let Some(style) = res.visible_styles.get(idx) {
-                        (
-                            style.bg_hex.map(rgb).unwrap_or(row_theme.bg_dark),
-                            Some(*style),
-                        )
-                    } else {
-                        (row_theme.bg_dark, None)
-                    }
-                } else {
-                    (row_theme.bg_dark, None)
-                };
-
-                let is_selected = sel_model.is_some_and(|s| s.is_row_selected(idx));
-                let is_lead = sel_model.is_some_and(|s| s.selected_row == Some(idx));
-                let has_custom_bg = style_opt.is_some_and(|s| s.bg_hex.is_some());
-                let final_bg = if is_selected {
-                    row_theme.selection_bg
-                } else {
-                    bg_color
-                };
-                let final_fg = match style_opt {
-                    Some(style) => crate::theme::resolve_selected_row_fg(
-                        is_selected,
-                        style.is_matched,
-                        style.fg_hex,
-                        row_theme,
-                    ),
-                    None => {
-                        crate::theme::resolve_selected_row_fg(is_selected, false, None, row_theme)
-                    }
-                };
-                let entity_handle = weak_handle.clone();
-                let row_id = if is_primary {
-                    "log-row"
-                } else {
-                    "secondary-log-row"
-                };
-
-                let gutter_el = div()
-                    .w(px(64.0))
-                    .h_full()
-                    .flex_shrink_0()
-                    .bg(if is_selected || is_bookmarked {
-                        theme.accent_muted
-                    } else {
-                        theme.bg_gutter
-                    })
-                    .border_l_2()
-                    .border_r_1()
-                    .border_color(if is_lead {
-                        theme.accent
-                    } else if is_selected {
-                        theme.border_highlight
-                    } else if is_bookmarked {
-                        rgb(0x3b82f6)
-                    } else {
-                        theme.border_subtle
-                    })
-                    .text_color(if is_selected || is_bookmarked {
-                        theme.accent_muted_fg
-                    } else {
-                        theme.text_gutter
-                    })
-                    .font_weight(if is_selected || is_bookmarked {
-                        FontWeight::BOLD
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(6.0))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .child(if is_bookmarked { "🔖" } else { "" }),
-                    )
-                    .child(
-                        div()
-                            .font_family("monospace")
-                            .text_size(px(11.0))
-                            .child(real_idx.map(|r| format!("{}", r + 1)).unwrap_or_default()),
-                    );
-
-                let mut row_el = div()
-                    .id(ElementId::NamedInteger(row_id.into(), idx as u64))
-                    .h(row_height)
-                    .min_h(row_height)
-                    .max_h(row_height)
-                    .when(!full_line_display, |s| s.w_full().overflow_hidden())
-                    .when(full_line_display, |s| s.min_w_full())
-                    .bg(final_bg)
-                    .hover(move |s| {
-                        if !is_selected && !has_custom_bg {
-                            s.bg(theme.row_hover)
-                        } else {
-                            s
-                        }
-                    })
-                    .text_color(final_fg)
-                    .font_family("monospace")
-                    .text_size(font_size)
-                    .line_height(row_height)
-                    .flex()
-                    .items_center()
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .on_click(move |event: &ClickEvent, _window, cx| {
-                        if let Some(real_idx) = real_idx {
-                            let mods = event.modifiers();
-                            let _ = entity_handle.update(cx, |this, cx| {
-                                this.handle_log_row_click(is_primary, idx, real_idx, mods, cx);
-                                if event.standard_click()
-                                    && event.click_count() == 2
-                                    && !mods.shift
-                                    && !mods.secondary()
-                                {
-                                    this.open_line_detail(cx);
-                                }
-                            });
-                        }
-                    })
-                    .child(gutter_el);
-
-                if let Some((s_id, s_name)) =
-                    real_idx.and_then(|r| source.and_then(|s| s.get_line_source_info(r)))
-                {
-                    let badge_colors = [
-                        (rgb(0x1e3a8a), rgb(0x93c5fd)),
-                        (rgb(0x581c87), rgb(0xd8b4fe)),
-                        (rgb(0x064e3b), rgb(0x6ee7b7)),
-                        (rgb(0x7c2d12), rgb(0xfdba74)),
-                    ];
-                    let (badge_bg, badge_fg) = badge_colors[(s_id as usize) % badge_colors.len()];
-                    row_el = row_el.child(
-                        div()
-                            .w(px(76.0))
-                            .h_full()
-                            .flex_shrink_0()
-                            .px(px(4.0))
-                            .border_r_1()
-                            .border_color(row_theme.border_subtle)
-                            .flex()
-                            .items_center()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .max_w_full()
-                                    .px(px(4.0))
-                                    .py(px(1.0))
-                                    .rounded_xs()
-                                    .bg(badge_bg)
-                                    .text_color(badge_fg)
-                                    .text_size(px(10.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(SharedString::new(s_name)),
-                            ),
-                    );
-                }
-
-                if is_col_view {
-                    let parsed = parse_column_line_auto(text.as_ref());
-                    if parsed.time.is_some() || parsed.level_char.is_some() {
-                        let time_str = parsed.time.unwrap_or("-");
-                        let (lvl_bg, lvl_fg) =
-                            crate::theme::severity_badge_colors(parsed.level_char, is_dark_theme);
-                        let level_char_str: SharedString = match parsed.level_char {
-                            Some('E') | Some('e') => "E".into(),
-                            Some('W') | Some('w') => "W".into(),
-                            Some('I') | Some('i') => "I".into(),
-                            Some('D') | Some('d') => "D".into(),
-                            Some('V') | Some('v') => "V".into(),
-                            Some('F') | Some('f') => "F".into(),
-                            Some(c) => SharedString::new(c.to_string()),
-                            None => "-".into(),
-                        };
-                        let pid_tid_str: SharedString = match (parsed.pid, parsed.tid) {
-                            (Some(p), Some(t)) => format!("{}/{}", p, t).into(),
-                            (Some(p), None) => format!("{}/-", p).into(),
-                            (None, Some(t)) => format!("-/{}", t).into(),
-                            (None, None) => "-/-".into(),
-                        };
-                        let tag_str = parsed.tag.unwrap_or("-");
-                        let tag_color = crate::theme::hash_tag_color(tag_str, is_dark_theme);
-                        let msg_text = parsed.message;
-
-                        row_el = row_el
-                            .child(
-                                div()
-                                    .w(px(135.0))
-                                    .h_full()
-                                    .flex_shrink_0()
-                                    .px(px(6.0))
-                                    .border_r_1()
-                                    .border_color(row_theme.border_subtle)
-                                    .flex()
-                                    .items_center()
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_size(px(11.0))
-                                    .text_color(row_theme.text_muted)
-                                    .child(SharedString::new(time_str)),
-                            )
-                            .child(
-                                div()
-                                    .w(px(36.0))
-                                    .h_full()
-                                    .flex_shrink_0()
-                                    .border_r_1()
-                                    .border_color(row_theme.border_subtle)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        div()
-                                            .w(px(22.0))
-                                            .h(px(17.0))
-                                            .rounded_xs()
-                                            .bg(lvl_bg)
-                                            .text_color(lvl_fg)
-                                            .text_size(px(10.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(level_char_str),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .w(px(85.0))
-                                    .h_full()
-                                    .flex_shrink_0()
-                                    .px(px(6.0))
-                                    .border_r_1()
-                                    .border_color(row_theme.border_subtle)
-                                    .flex()
-                                    .items_center()
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_size(px(11.0))
-                                    .font_family("monospace")
-                                    .text_color(row_theme.text_muted)
-                                    .child(pid_tid_str),
-                            )
-                            .child(
-                                div()
-                                    .w(px(130.0))
-                                    .h_full()
-                                    .flex_shrink_0()
-                                    .px(px(6.0))
-                                    .border_r_1()
-                                    .border_color(row_theme.border_subtle)
-                                    .flex()
-                                    .items_center()
-                                    .text_size(font_size)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(tag_color)
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .child(SharedString::new(tag_str)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .px(px(8.0))
-                                    .whitespace_nowrap()
-                                    .when(!full_line_display, |s| s.overflow_hidden())
-                                    .child(render_highlighted_text(
-                                        SharedString::new(msg_text),
-                                        &search_matcher,
-                                        highlight_style,
-                                    )),
-                            );
-                    } else {
-                        row_el = row_el.child(render_unstructured_line_content(
-                            text.clone(),
-                            &search_matcher,
-                            highlight_style,
-                            row_theme.border_subtle,
-                            24.0,
-                            12.0,
-                            !full_line_display,
-                        ));
-                    }
-                } else {
-                    row_el = row_el.child(render_unstructured_line_content(
-                        text.clone(),
-                        &search_matcher,
-                        highlight_style,
-                        row_theme.border_subtle,
-                        22.0,
-                        10.0,
-                        false,
-                    ));
-                }
-
-                row_el
-            })
+            .map(|idx| render_log_row(&row_ctx, idx))
             .collect::<Vec<_>>()
     });
 
@@ -1536,97 +992,8 @@ fn render_log_list(
 
     let list_el = list.track_scroll(scroll_handle.clone()).flex_1().h_full();
 
-    let (thumb_top, thumb_height, track_height) = {
-        let scroll_state = scroll_handle.0.borrow();
-        let bounds = scroll_state.base_handle.bounds();
-        let track_height: f32 = bounds.size.height.into();
-        let scroll_y: f32 = (-scroll_state.base_handle.offset().y).into();
-        drop(scroll_state);
-
-        let font_size_f32: f32 = font_size.into();
-        let row_height_f32 = log_row_height_px(font_size_f32);
-        let total_content_height = (row_count as f32) * row_height_f32;
-
-        if track_height > 0.0 && total_content_height > track_height {
-            let visible_ratio = (track_height / total_content_height).clamp(0.03, 1.0);
-            let h = (track_height * visible_ratio).max(24.0);
-            let max_scroll = (total_content_height - track_height).max(1.0);
-            let ratio = (scroll_y / max_scroll).clamp(0.0, 1.0);
-            let top = ratio * (track_height - h);
-            (top, h, track_height)
-        } else {
-            (0.0, track_height, track_height)
-        }
-    };
-
-    let heatmap_ticks = if is_primary {
-        build_heatmap_ticks(workspace.heatmap_data.as_deref(), track_height)
-    } else {
-        Vec::new()
-    };
-
-    let is_dragging = workspace.viewport_scroll.is_dragging_vertical(is_primary);
-    let scrollbar_thumb_color = if is_dragging {
-        theme.accent
-    } else if workspace.is_dark_theme {
-        rgba(0xffffff38)
-    } else {
-        rgba(0x00000038)
-    };
-
-    let track_id = if is_primary {
-        "log-scrollbar-track"
-    } else {
-        "secondary-scrollbar-track"
-    };
-    let thumb_id = if is_primary {
-        "log-scrollbar-thumb"
-    } else {
-        "secondary-scrollbar-thumb"
-    };
-
-    let mut scrollbar_track = div()
-        .id(track_id)
-        .relative()
-        .w(px(SCROLLBAR_TRACK_WIDTH_PX))
-        .h_full()
-        .bg(theme.bg_gutter)
-        .border_l_1()
-        .border_color(theme.border_subtle)
-        .cursor_pointer();
-
-    if is_primary {
-        scrollbar_track = scrollbar_track.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, event: &MouseDownEvent, _window, cx| {
-                this.viewport_scroll.start_vertical_drag(true);
-                this.scroll_to_ratio_from_mouse_y(event.position.y, cx);
-                cx.notify();
-            }),
-        );
-    } else {
-        scrollbar_track = scrollbar_track.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, event: &MouseDownEvent, _window, cx| {
-                this.viewport_scroll.start_vertical_drag(false);
-                this.scroll_secondary_to_ratio_from_mouse_y(event.position.y, cx);
-                cx.notify();
-            }),
-        );
-    }
-
-    scrollbar_track = scrollbar_track.children(heatmap_ticks).child(
-        div()
-            .id(thumb_id)
-            .absolute()
-            .left(px(2.0))
-            .right(px(2.0))
-            .top(px(thumb_top))
-            .h(px(thumb_height))
-            .rounded_full()
-            .bg(scrollbar_thumb_color)
-            .hover(move |s| s.bg(theme.accent)),
-    );
+    let scrollbar_track =
+        render_vertical_scrollbar_track(workspace, &scroll_handle, row_count, is_primary, cx);
 
     let rendered_snapshot =
         read_h_scroll_render_snapshot(&scroll_handle, workspace.full_line_display);
@@ -1659,112 +1026,13 @@ fn render_log_list(
         .child(list_el)
         .child(scrollbar_track);
 
-    let h_scrollbar_row = if rendered_snapshot.has_h_scrollbar {
-        compute_horizontal_scrollbar_metrics(
-            rendered_snapshot.viewport_width,
-            rendered_snapshot.content_width,
-            rendered_snapshot.clamped_scroll_x,
-        )
-        .map(|metrics| {
-            let h_track_id = if is_primary {
-                "log-h-scrollbar-track"
-            } else {
-                "secondary-h-scrollbar-track"
-            };
-            let h_thumb_id = if is_primary {
-                "log-h-scrollbar-thumb"
-            } else {
-                "secondary-h-scrollbar-thumb"
-            };
-            let is_h_dragging = workspace.viewport_scroll.is_dragging_horizontal(is_primary);
-            let h_thumb_color = if is_h_dragging {
-                theme.accent
-            } else if workspace.is_dark_theme {
-                rgba(0xffffff38)
-            } else {
-                rgba(0x00000038)
-            };
-            let track_bounds_cell = workspace
-                .viewport_scroll
-                .h_track_bounds_cell(is_primary)
-                .clone();
-            let track_bounds_for_prepaint = track_bounds_cell.clone();
-            let track_bounds_for_click = track_bounds_cell;
-            let handle_for_click = scroll_handle.clone();
-            let thumb_left = metrics.thumb_left;
-            let thumb_width = metrics.thumb_width;
-
-            div()
-                .w_full()
-                .h(px(H_SCROLLBAR_TRACK_HEIGHT_PX))
-                .flex()
-                .flex_row()
-                .flex_shrink_0()
-                .on_children_prepainted(move |children_bounds, _window, _cx| {
-                    if let Some(&first_bounds) = children_bounds.first() {
-                        track_bounds_for_prepaint.set(first_bounds);
-                    }
-                })
-                .child(
-                    div()
-                        .id(h_track_id)
-                        .flex_1()
-                        .h_full()
-                        .relative()
-                        .bg(theme.bg_gutter)
-                        .border_t_1()
-                        .border_color(theme.border_subtle)
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
-                                let captured = track_bounds_for_click.get();
-                                let effective = if captured.size.width > px(0.0) {
-                                    captured
-                                } else {
-                                    handle_for_click.0.borrow().base_handle.bounds()
-                                };
-                                let track_left: f32 = effective.origin.x.into();
-                                let rel_x = f32::from(event.position.x) - track_left;
-                                let grab_offset =
-                                    if rel_x >= thumb_left && rel_x <= thumb_left + thumb_width {
-                                        rel_x - thumb_left
-                                    } else {
-                                        thumb_width * 0.5
-                                    };
-                                this.viewport_scroll
-                                    .start_horizontal_drag(is_primary, grab_offset);
-                                this.scroll_h_to_mouse_x(is_primary, event.position.x, cx);
-                                cx.notify();
-                            }),
-                        )
-                        .child(
-                            div()
-                                .id(h_thumb_id)
-                                .absolute()
-                                .top(px(2.0))
-                                .bottom(px(2.0))
-                                .left(px(metrics.thumb_left))
-                                .w(px(metrics.thumb_width))
-                                .rounded_full()
-                                .bg(h_thumb_color)
-                                .hover(move |s| s.bg(theme.accent)),
-                        ),
-                )
-                .child(
-                    div()
-                        .w(px(SCROLLBAR_TRACK_WIDTH_PX))
-                        .h_full()
-                        .flex_shrink_0()
-                        .bg(theme.bg_gutter)
-                        .border_t_1()
-                        .border_l_1()
-                        .border_color(theme.border_subtle),
-                )
-        })
-    } else {
-        None
-    };
+    let h_scrollbar_row = render_horizontal_scrollbar_row(
+        workspace,
+        &scroll_handle,
+        rendered_snapshot,
+        is_primary,
+        cx,
+    );
 
     div()
         .flex_1()
@@ -1823,9 +1091,10 @@ fn render_log_list(
 
 #[cfg(test)]
 mod tests {
+    use super::scrollbar::build_heatmap_ticks;
     use super::{
-        build_heatmap_ticks, calculate_selection_bar_top_with_split, compute_highlight_ranges,
-        log_row_height_px, LOG_ROW_HEIGHT_MULTIPLIER, SPLIT_PANE_HEADER_OFFSET_PX,
+        calculate_selection_bar_top_with_split, compute_highlight_ranges, log_row_height_px,
+        LOG_ROW_HEIGHT_MULTIPLIER, SPLIT_PANE_HEADER_OFFSET_PX,
     };
     use gpui::px;
     use loganalysis_core::{CompiledMatcher, HeatmapBucket, HeatmapData};
