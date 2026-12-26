@@ -4,6 +4,7 @@ mod pattern_field;
 use gpui::*;
 use loganalysis_core::{evaluate_contrast, parse_color_spec, ContrastLevel};
 
+use crate::theme::Theme;
 use crate::types::InputFocusTarget;
 use crate::workspace::LogAnalysisWorkspace;
 
@@ -55,6 +56,69 @@ pub fn cycle_modal_focus_target(current: InputFocusTarget, shift: bool) -> Input
     }
 }
 
+#[derive(Clone, Copy)]
+enum ModalRuleFlag {
+    Exclude,
+    Regex,
+    CaseSensitive,
+}
+
+fn render_modal_flag_checkbox(
+    id: &'static str,
+    label: &'static str,
+    checked: bool,
+    flag: ModalRuleFlag,
+    theme: Theme,
+    cx: &mut Context<LogAnalysisWorkspace>,
+) -> Stateful<Div> {
+    let (checked_bg, check_fg) = match flag {
+        ModalRuleFlag::Exclude => (theme.error_red, theme.on_error),
+        ModalRuleFlag::Regex | ModalRuleFlag::CaseSensitive => (theme.accent, rgb(0xffffff)),
+    };
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_2()
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, window, cx| {
+            match flag {
+                ModalRuleFlag::Exclude => {
+                    this.filters.edit_modal.is_exclude = !this.filters.edit_modal.is_exclude;
+                }
+                ModalRuleFlag::Regex => {
+                    this.filters.edit_modal.is_regex = !this.filters.edit_modal.is_regex;
+                    this.filters.edit_modal.pattern_error = None;
+                }
+                ModalRuleFlag::CaseSensitive => {
+                    this.filters.edit_modal.is_case_sensitive =
+                        !this.filters.edit_modal.is_case_sensitive;
+                    this.filters.edit_modal.pattern_error = None;
+                }
+            }
+            this.input_focus = InputFocusTarget::ModalPattern;
+            window.focus(&this.modal_pattern_input.read(cx).focus_handle);
+            cx.stop_propagation();
+            cx.notify();
+        }))
+        .child(
+            div()
+                .w(px(15.0))
+                .h(px(15.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(theme.border)
+                .bg(if checked { checked_bg } else { theme.bg_dark })
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(10.0))
+                .text_color(check_fg)
+                .child(if checked { "✓" } else { "" }),
+        )
+        .child(div().text_size(px(11.5)).child(label))
+}
+
 pub fn render_filter_edit_modal(
     workspace: &LogAnalysisWorkspace,
     cx: &mut Context<LogAnalysisWorkspace>,
@@ -79,16 +143,15 @@ pub fn render_filter_edit_modal(
     let effective_bg = crate::theme::rgba_to_rgb24(theme.bg_dark);
     let effective_fg = crate::theme::rgba_to_rgb24(theme.text_primary);
 
-    let bg_hex = parse_color_spec(&bg_name, true).unwrap_or(effective_bg);
-    let fg_hex = parse_color_spec(&fg_name, false).unwrap_or(effective_fg);
+    let parsed_bg = parse_color_spec(&bg_name, true);
+    let parsed_fg = parse_color_spec(&fg_name, false);
+
+    let bg_hex = parsed_bg.unwrap_or(effective_bg);
+    let fg_hex = parsed_fg.unwrap_or(effective_fg);
     let (ratio, contrast_level) = evaluate_contrast(bg_hex, fg_hex);
 
-    let preview_bg = parse_color_spec(&bg_name, true)
-        .map(rgb)
-        .unwrap_or(theme.bg_dark);
-    let preview_fg = parse_color_spec(&fg_name, false)
-        .map(rgb)
-        .unwrap_or(theme.text_primary);
+    let preview_bg = parsed_bg.map(rgb).unwrap_or(theme.bg_dark);
+    let preview_fg = parsed_fg.map(rgb).unwrap_or(theme.text_primary);
 
     Some(
         div()
@@ -160,122 +223,30 @@ pub fn render_filter_edit_modal(
                             .items_center()
                             .gap_4()
                             .py(px(4.0))
-                            .child(
-                                div()
-                                    .id("chk-modal-exclude")
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.filters.edit_modal.is_exclude =
-                                            !this.filters.edit_modal.is_exclude;
-                                        this.input_focus = InputFocusTarget::ModalPattern;
-                                        window.focus(
-                                            &this.modal_pattern_input.read(cx).focus_handle,
-                                        );
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        div()
-                                            .w(px(15.0))
-                                            .h(px(15.0))
-                                            .rounded_sm()
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .bg(if is_ex {
-                                                theme.error_red
-                                            } else {
-                                                theme.bg_dark
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_size(px(10.0))
-                                            .text_color(theme.on_error)
-                                            .child(if is_ex { "✓" } else { "" }),
-                                    )
-                                    .child(div().text_size(px(11.5)).child("Exclude (NOT)")),
-                            )
-                            .child(
-                                div()
-                                    .id("chk-modal-regex")
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.filters.edit_modal.is_regex =
-                                            !this.filters.edit_modal.is_regex;
-                                        this.filters.edit_modal.pattern_error = None;
-                                        this.input_focus = InputFocusTarget::ModalPattern;
-                                        window.focus(
-                                            &this.modal_pattern_input.read(cx).focus_handle,
-                                        );
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        div()
-                                            .w(px(15.0))
-                                            .h(px(15.0))
-                                            .rounded_sm()
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .bg(if is_reg {
-                                                theme.accent
-                                            } else {
-                                                theme.bg_dark
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_size(px(10.0))
-                                            .text_color(rgb(0xffffff))
-                                            .child(if is_reg { "✓" } else { "" }),
-                                    )
-                                    .child(div().text_size(px(11.5)).child("Regex")),
-                            )
-                            .child(
-                                div()
-                                    .id("chk-modal-case")
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.filters.edit_modal.is_case_sensitive =
-                                            !this.filters.edit_modal.is_case_sensitive;
-                                        this.filters.edit_modal.pattern_error = None;
-                                        this.input_focus = InputFocusTarget::ModalPattern;
-                                        window.focus(
-                                            &this.modal_pattern_input.read(cx).focus_handle,
-                                        );
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        div()
-                                            .w(px(15.0))
-                                            .h(px(15.0))
-                                            .rounded_sm()
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .bg(if is_cs {
-                                                theme.accent
-                                            } else {
-                                                theme.bg_dark
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_size(px(10.0))
-                                            .text_color(rgb(0xffffff))
-                                            .child(if is_cs { "✓" } else { "" }),
-                                    )
-                                    .child(div().text_size(px(11.5)).child("Case Sensitive")),
-                            ),
+                            .child(render_modal_flag_checkbox(
+                                "chk-modal-exclude",
+                                "Exclude (NOT)",
+                                is_ex,
+                                ModalRuleFlag::Exclude,
+                                theme,
+                                cx,
+                            ))
+                            .child(render_modal_flag_checkbox(
+                                "chk-modal-regex",
+                                "Regex",
+                                is_reg,
+                                ModalRuleFlag::Regex,
+                                theme,
+                                cx,
+                            ))
+                            .child(render_modal_flag_checkbox(
+                                "chk-modal-case",
+                                "Case Sensitive",
+                                is_cs,
+                                ModalRuleFlag::CaseSensitive,
+                                theme,
+                                cx,
+                            )),
                     )
                     // Highlight Color Swatches with WCAG 2.1 Contrast Indicator
                     // Live Preview Box + WCAG Contrast Badge

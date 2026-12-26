@@ -828,20 +828,7 @@ fn render_log_list(
             .unwrap_or(0)
     };
 
-    let highlight_fg = if workspace.is_dark_theme {
-        rgb(0xffffff)
-    } else {
-        rgb(0x000000)
-    };
-
-    let highlight_style = HighlightStyle {
-        background_color: Some(theme.highlight_search.into()),
-        color: Some(highlight_fg.into()),
-        font_weight: Some(FontWeight::BOLD),
-        ..Default::default()
-    };
-
-    let is_dark_theme = workspace.is_dark_theme;
+    let is_dark_theme_fallback = workspace.is_dark_theme;
     let full_line_display_fallback = workspace.full_line_display;
     let weak_handle = weak_self.clone();
     let list_id = if is_primary {
@@ -882,6 +869,20 @@ fn render_log_list(
 
         let search_matcher = ws.and_then(|w| w.search_ctrl.cached_matcher.clone());
         let row_theme = ws.map(|w| w.theme).unwrap_or(theme);
+        let row_is_dark_theme = ws
+            .map(|w| w.is_dark_theme)
+            .unwrap_or(is_dark_theme_fallback);
+        let highlight_fg = if row_is_dark_theme {
+            rgb(0xffffff)
+        } else {
+            rgb(0x000000)
+        };
+        let highlight_style = HighlightStyle {
+            background_color: Some(row_theme.highlight_search.into()),
+            color: Some(highlight_fg.into()),
+            font_weight: Some(FontWeight::BOLD),
+            ..Default::default()
+        };
         let is_col_view = ws.map(|w| w.is_column_view).unwrap_or(false);
         let full_line_display = ws
             .map(|w| w.full_line_display)
@@ -898,7 +899,7 @@ fn render_log_list(
             font_size,
             row_height,
             is_primary,
-            is_dark_theme,
+            is_dark_theme: row_is_dark_theme,
             is_col_view,
             full_line_display,
             source_is_truncated,
