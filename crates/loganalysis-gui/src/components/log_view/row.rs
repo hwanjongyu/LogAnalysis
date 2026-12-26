@@ -17,7 +17,6 @@ pub(super) struct LogRowRenderContext<'a> {
     pub sel_model: Option<&'a SelectionModel>,
     pub search_matcher: Option<Arc<CompiledMatcher>>,
     pub theme: Theme,
-    pub row_theme: Theme,
     pub highlight_style: HighlightStyle,
     pub font_size: Pixels,
     pub row_height: Pixels,
@@ -199,7 +198,6 @@ pub(super) fn render_column_header(
 /// Renders a single virtualized log row using pre-resolved per-frame context.
 pub(super) fn render_log_row(ctx: &LogRowRenderContext<'_>, idx: usize) -> Stateful<Div> {
     let theme = ctx.theme;
-    let row_theme = ctx.row_theme;
     let is_primary = ctx.is_primary;
     let is_dark_theme = ctx.is_dark_theme;
     let full_line_display = ctx.full_line_display;
@@ -232,22 +230,19 @@ pub(super) fn render_log_row(ctx: &LogRowRenderContext<'_>, idx: usize) -> State
 
     let (bg_color, style_opt) = if let Some(res) = ctx.filter_res {
         if let Some(style) = res.visible_styles.get(idx) {
-            (
-                style.bg_hex.map(rgb).unwrap_or(row_theme.bg_dark),
-                Some(*style),
-            )
+            (style.bg_hex.map(rgb).unwrap_or(theme.bg_dark), Some(*style))
         } else {
-            (row_theme.bg_dark, None)
+            (theme.bg_dark, None)
         }
     } else {
-        (row_theme.bg_dark, None)
+        (theme.bg_dark, None)
     };
 
     let is_selected = ctx.sel_model.is_some_and(|s| s.is_row_selected(idx));
     let is_lead = ctx.sel_model.is_some_and(|s| s.selected_row == Some(idx));
     let has_custom_bg = style_opt.is_some_and(|s| s.bg_hex.is_some());
     let final_bg = if is_selected {
-        row_theme.selection_bg
+        theme.selection_bg
     } else {
         bg_color
     };
@@ -256,9 +251,9 @@ pub(super) fn render_log_row(ctx: &LogRowRenderContext<'_>, idx: usize) -> State
             is_selected,
             style.is_matched,
             style.fg_hex,
-            row_theme,
+            theme,
         ),
-        None => crate::theme::resolve_selected_row_fg(is_selected, false, None, row_theme),
+        None => crate::theme::resolve_selected_row_fg(is_selected, false, None, theme),
     };
     let entity_handle = ctx.weak_handle.clone();
     let row_id = if is_primary {
@@ -372,7 +367,7 @@ pub(super) fn render_log_row(ctx: &LogRowRenderContext<'_>, idx: usize) -> State
                 .flex_shrink_0()
                 .px(px(4.0))
                 .border_r_1()
-                .border_color(row_theme.border_subtle)
+                .border_color(theme.border_subtle)
                 .flex()
                 .items_center()
                 .overflow_hidden()
@@ -428,13 +423,13 @@ pub(super) fn render_log_row(ctx: &LogRowRenderContext<'_>, idx: usize) -> State
                         .flex_shrink_0()
                         .px(px(6.0))
                         .border_r_1()
-                        .border_color(row_theme.border_subtle)
+                        .border_color(theme.border_subtle)
                         .flex()
                         .items_center()
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_size(px(11.0))
-                        .text_color(row_theme.text_muted)
+                        .text_color(theme.text_muted)
                         .child(SharedString::new(time_str)),
                 )
                 .child(
@@ -443,7 +438,7 @@ pub(super) fn render_log_row(ctx: &LogRowRenderContext<'_>, idx: usize) -> State
                         .h_full()
                         .flex_shrink_0()
                         .border_r_1()
-                        .border_color(row_theme.border_subtle)
+                        .border_color(theme.border_subtle)
                         .flex()
                         .items_center()
                         .justify_center()
@@ -469,14 +464,14 @@ pub(super) fn render_log_row(ctx: &LogRowRenderContext<'_>, idx: usize) -> State
                         .flex_shrink_0()
                         .px(px(6.0))
                         .border_r_1()
-                        .border_color(row_theme.border_subtle)
+                        .border_color(theme.border_subtle)
                         .flex()
                         .items_center()
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_size(px(11.0))
                         .font_family("monospace")
-                        .text_color(row_theme.text_muted)
+                        .text_color(theme.text_muted)
                         .child(pid_tid_str),
                 )
                 .child(
@@ -486,7 +481,7 @@ pub(super) fn render_log_row(ctx: &LogRowRenderContext<'_>, idx: usize) -> State
                         .flex_shrink_0()
                         .px(px(6.0))
                         .border_r_1()
-                        .border_color(row_theme.border_subtle)
+                        .border_color(theme.border_subtle)
                         .flex()
                         .items_center()
                         .text_size(font_size)
@@ -513,7 +508,7 @@ pub(super) fn render_log_row(ctx: &LogRowRenderContext<'_>, idx: usize) -> State
                 text.clone(),
                 &ctx.search_matcher,
                 highlight_style,
-                row_theme.border_subtle,
+                theme.border_subtle,
                 24.0,
                 12.0,
                 !full_line_display,
@@ -524,7 +519,7 @@ pub(super) fn render_log_row(ctx: &LogRowRenderContext<'_>, idx: usize) -> State
             text.clone(),
             &ctx.search_matcher,
             highlight_style,
-            row_theme.border_subtle,
+            theme.border_subtle,
             22.0,
             10.0,
             false,

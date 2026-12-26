@@ -175,33 +175,31 @@ pub(crate) fn format_copied_status_message(collected: &CollectedClipboardText) -
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SelectionPaneRef<'a> {
+    pub selection: &'a SelectionModel,
+    pub filter_result: Option<&'a FilterResult>,
+    pub log_source: Option<&'a ActiveLogSource>,
+}
+
 fn try_selection_pane<'a>(
     is_secondary: bool,
-    sel: &'a SelectionModel,
-    filter_result: Option<&'a FilterResult>,
-    log_source: Option<&'a ActiveLogSource>,
+    pane: SelectionPaneRef<'a>,
 ) -> Option<(
     bool,
     &'a SelectionModel,
     &'a FilterResult,
     &'a ActiveLogSource,
 )> {
-    if sel.is_empty() {
+    if pane.selection.is_empty() {
         return None;
     }
-    let res = filter_result?;
-    let src = log_source?;
+    let res = pane.filter_result?;
+    let src = pane.log_source?;
     if src.is_truncated_on_disk() {
         return None;
     }
-    Some((is_secondary, sel, res, src))
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct SelectionPaneRef<'a> {
-    pub selection: &'a SelectionModel,
-    pub filter_result: Option<&'a FilterResult>,
-    pub log_source: Option<&'a ActiveLogSource>,
+    Some((is_secondary, pane.selection, res, src))
 }
 
 /// Resolves the active non-empty, non-truncated selection pane across Primary and Secondary split panes.
@@ -217,35 +215,11 @@ pub(crate) fn resolve_active_selection_pane<'a>(
     &'a ActiveLogSource,
 )> {
     if is_split_view && active_pane_is_secondary {
-        try_selection_pane(
-            true,
-            secondary.selection,
-            secondary.filter_result,
-            secondary.log_source,
-        )
-        .or_else(|| {
-            try_selection_pane(
-                false,
-                primary.selection,
-                primary.filter_result,
-                primary.log_source,
-            )
-        })
+        try_selection_pane(true, secondary).or_else(|| try_selection_pane(false, primary))
     } else {
-        try_selection_pane(
-            false,
-            primary.selection,
-            primary.filter_result,
-            primary.log_source,
-        )
-        .or_else(|| {
+        try_selection_pane(false, primary).or_else(|| {
             if is_split_view {
-                try_selection_pane(
-                    true,
-                    secondary.selection,
-                    secondary.filter_result,
-                    secondary.log_source,
-                )
+                try_selection_pane(true, secondary)
             } else {
                 None
             }
@@ -271,13 +245,11 @@ pub struct ActiveSelectedLine {
 
 fn build_active_selected_line(
     is_secondary_pane: bool,
-    sel: &SelectionModel,
-    filter_result: Option<&FilterResult>,
-    log_source: Option<&ActiveLogSource>,
+    pane: SelectionPaneRef<'_>,
 ) -> Option<ActiveSelectedLine> {
-    let visible_row = sel.selected_row?;
-    let res = filter_result?;
-    let src = log_source?;
+    let visible_row = pane.selection.selected_row?;
+    let res = pane.filter_result?;
+    let src = pane.log_source?;
     if src.is_truncated_on_disk() {
         return None;
     }
@@ -319,35 +291,12 @@ pub(crate) fn resolve_active_selected_line_from_panes(
     secondary: SelectionPaneRef<'_>,
 ) -> Option<ActiveSelectedLine> {
     if is_split_view && active_pane_is_secondary {
-        build_active_selected_line(
-            true,
-            secondary.selection,
-            secondary.filter_result,
-            secondary.log_source,
-        )
-        .or_else(|| {
-            build_active_selected_line(
-                false,
-                primary.selection,
-                primary.filter_result,
-                primary.log_source,
-            )
-        })
+        build_active_selected_line(true, secondary)
+            .or_else(|| build_active_selected_line(false, primary))
     } else {
-        build_active_selected_line(
-            false,
-            primary.selection,
-            primary.filter_result,
-            primary.log_source,
-        )
-        .or_else(|| {
+        build_active_selected_line(false, primary).or_else(|| {
             if is_split_view {
-                build_active_selected_line(
-                    true,
-                    secondary.selection,
-                    secondary.filter_result,
-                    secondary.log_source,
-                )
+                build_active_selected_line(true, secondary)
             } else {
                 None
             }

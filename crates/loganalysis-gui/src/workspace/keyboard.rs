@@ -17,8 +17,8 @@ pub enum EscapeAction {
     CloseNoteModal,
     CloseTabRenameModal,
     CloseUpdateModal,
-    CloseBookmarkDrawer,
     CloseCommandPalette,
+    CloseBookmarkDrawer,
     CloseLineDetail,
     ClearSelection,
     None,
@@ -33,8 +33,8 @@ pub struct EscapeContext {
     pub is_note_modal_open: bool,
     pub is_tab_rename_modal_open: bool,
     pub is_update_modal_open: bool,
-    pub is_bookmark_drawer_open: bool,
     pub is_command_palette_open: bool,
+    pub is_bookmark_drawer_open: bool,
     pub is_line_detail_open: bool,
     pub has_selection: bool,
 }
@@ -186,8 +186,8 @@ impl LogAnalysisWorkspace {
             is_note_modal_open: self.bookmarks.is_note_modal_open,
             is_tab_rename_modal_open: self.filters.is_tab_rename_modal_open,
             is_update_modal_open: self.updater.is_modal_open,
-            is_bookmark_drawer_open: self.bookmarks.is_drawer_open,
             is_command_palette_open: self.command_palette.is_open,
+            is_bookmark_drawer_open: self.bookmarks.is_drawer_open,
             is_line_detail_open: self.line_detail.is_open,
             has_selection,
         }) {
@@ -215,12 +215,12 @@ impl LogAnalysisWorkspace {
                 self.close_update_modal(cx);
                 true
             }
-            EscapeAction::CloseBookmarkDrawer => {
-                self.close_bookmark_drawer(cx);
-                true
-            }
             EscapeAction::CloseCommandPalette => {
                 self.close_command_palette(cx);
+                true
+            }
+            EscapeAction::CloseBookmarkDrawer => {
+                self.close_bookmark_drawer(cx);
                 true
             }
             EscapeAction::CloseLineDetail => {
