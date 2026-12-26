@@ -27,3 +27,7 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3.13"
+
+[[bench]]
+name = "core_benchmarks"
+harness = false

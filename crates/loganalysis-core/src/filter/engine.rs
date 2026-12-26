@@ -130,15 +130,16 @@ pub fn resolve_style_from_matches(
     )
 }
 
-/// Evaluates a single line using a single-pass `MultiFilterMatcher` (Aho-Corasick SIMD).
-/// Returns `(is_visible, style, is_matched, matched_filter_flat_indices)`.
+/// Evaluates a single line using a caller-provided scratch buffer and a single-pass
+/// `MultiFilterMatcher` (Aho-Corasick SIMD).
 #[inline]
-pub fn evaluate_and_style_line_with_matcher_full(
+fn evaluate_line_with_scratch(
     raw_line: &[u8],
     prepared_filters: &[PreparedFilter],
     matcher: &MultiFilterMatcher,
     show_only_filtered: bool,
     filter_counts: Option<&mut [usize]>,
+    matched_indices: &mut SmallVec<[usize; 8]>,
 ) -> (bool, ResolvedStyle, bool, SmallVec<[usize; 2]>) {
     if prepared_filters.is_empty() {
         return (
@@ -153,11 +154,10 @@ pub fn evaluate_and_style_line_with_matcher_full(
         );
     }
 
-    let mut matched_indices = SmallVec::<[usize; 8]>::new();
-    matcher.find_matches(raw_line, prepared_filters, &mut matched_indices);
+    matcher.find_matches(raw_line, prepared_filters, matched_indices);
 
     let mut flat_matches = SmallVec::<[usize; 2]>::new();
-    for &idx in &matched_indices {
+    for &idx in matched_indices.iter() {
         let pf = &prepared_filters[idx];
         flat_matches.push(pf.flat_index);
     }
@@ -171,8 +171,29 @@ pub fn evaluate_and_style_line_with_matcher_full(
     }
 
     let (visible, style, matched) =
-        resolve_style_from_matches(prepared_filters, &matched_indices, show_only_filtered);
+        resolve_style_from_matches(prepared_filters, matched_indices, show_only_filtered);
     (visible, style, matched, flat_matches)
+}
+
+/// Evaluates a single line using a single-pass `MultiFilterMatcher` (Aho-Corasick SIMD).
+/// Returns `(is_visible, style, is_matched, matched_filter_flat_indices)`.
+#[inline]
+pub fn evaluate_and_style_line_with_matcher_full(
+    raw_line: &[u8],
+    prepared_filters: &[PreparedFilter],
+    matcher: &MultiFilterMatcher,
+    show_only_filtered: bool,
+    filter_counts: Option<&mut [usize]>,
+) -> (bool, ResolvedStyle, bool, SmallVec<[usize; 2]>) {
+    let mut matched_indices = SmallVec::<[usize; 8]>::new();
+    evaluate_line_with_scratch(
+        raw_line,
+        prepared_filters,
+        matcher,
+        show_only_filtered,
+        filter_counts,
+        &mut matched_indices,
+    )
 }
 
 /// Evaluates a single line using a single-pass `MultiFilterMatcher` (Aho-Corasick SIMD).
@@ -262,6 +283,84 @@ pub fn execute_filtering(
     const CHUNK_SIZE: usize = 8192;
     let num_chunks = line_count.div_ceil(CHUNK_SIZE);
 
+    // Fast path: when no active filters exist, skip matcher dispatch, flat_matches
+    // per-line counting, and per-chunk count vectors while producing identical FilterResult.
+    if prepared.is_empty() {
+        let chunk_maxima: Option<Vec<(usize, Option<usize>)>> = (0..num_chunks)
+            .into_par_iter()
+            .map(|chunk_idx| {
+                if let Some(token) = cancel_token {
+                    if token.load(Ordering::Relaxed) != current_generation {
+                        return None;
+                    }
+                }
+
+                let start = chunk_idx * CHUNK_SIZE;
+                let end = (start + CHUNK_SIZE).min(line_count);
+                let mut local_max_len = 0usize;
+                let mut local_longest_idx = None;
+
+                for line_idx in start..end {
+                    let raw_line = source.get_raw_line(line_idx).unwrap_or(b"");
+                    if raw_line.len() > local_max_len {
+                        let len = crate::buffer::measure_display_width(raw_line);
+                        if len > local_max_len {
+                            local_max_len = len;
+                            local_longest_idx = Some(line_idx);
+                        }
+                    }
+                }
+
+                Some((local_max_len, local_longest_idx))
+            })
+            .collect();
+
+        let maxima = chunk_maxima?;
+        let mut max_len = 0usize;
+        let mut longest_idx = None;
+        for (local_max, local_idx) in maxima {
+            if local_max > max_len {
+                max_len = local_max;
+                longest_idx = local_idx;
+            }
+        }
+
+        let (widest_visible_text, widest_visible_length) = if let Some(idx) = longest_idx {
+            let text = source
+                .get_line(idx)
+                .map(|s| s.into_owned())
+                .unwrap_or_default();
+            (text, max_len)
+        } else {
+            (String::new(), 0)
+        };
+
+        let mut rule_counts = std::collections::HashMap::with_capacity(filters.len());
+        for rule in filters {
+            rule_counts.insert(rule.id, 0);
+        }
+
+        return Some(FilterResult {
+            visible_indices: (0..line_count).collect(),
+            visible_styles: vec![
+                ResolvedStyle {
+                    bg_hex: None,
+                    fg_hex: Some(0x808080),
+                    is_matched: false,
+                };
+                line_count
+            ],
+            visible_filter_matches: vec![SmallVec::new(); line_count],
+            excluded_filter_matches: Vec::new(),
+            filter_counts: vec![0usize; filter_count],
+            rule_counts,
+            total_matched_lines: 0,
+            widest_visible_text,
+            widest_visible_length,
+            widest_visible_source_idx: longest_idx,
+        });
+    }
+
     let chunk_results: Option<Vec<_>> = (0..num_chunks)
         .into_par_iter()
         .map(|chunk_idx| {
@@ -283,27 +382,30 @@ pub fn execute_filtering(
             let mut local_max_len = 0;
             let mut local_longest_idx = None;
             let mut local_counts = vec![0usize; filter_count];
+            let mut matched_indices = SmallVec::<[usize; 8]>::new();
 
             for line_idx in start..end {
                 let raw_line = source.get_raw_line(line_idx).unwrap_or(b"");
-                let (is_visible, style, is_matched, flat_matches) =
-                    evaluate_and_style_line_with_matcher_full(
-                        raw_line,
-                        &prepared,
-                        &multi_matcher,
-                        show_only_filtered,
-                        Some(&mut local_counts),
-                    );
+                let (is_visible, style, is_matched, flat_matches) = evaluate_line_with_scratch(
+                    raw_line,
+                    &prepared,
+                    &multi_matcher,
+                    show_only_filtered,
+                    Some(&mut local_counts),
+                    &mut matched_indices,
+                );
 
                 if is_visible {
                     visible_indices.push(line_idx);
                     visible_styles.push(style);
                     visible_filter_matches.push(flat_matches);
 
-                    let len = crate::buffer::measure_display_width(raw_line);
-                    if len > local_max_len {
-                        local_max_len = len;
-                        local_longest_idx = Some(line_idx);
+                    if raw_line.len() > local_max_len {
+                        let len = crate::buffer::measure_display_width(raw_line);
+                        if len > local_max_len {
+                            local_max_len = len;
+                            local_longest_idx = Some(line_idx);
+                        }
                     }
                 } else if !flat_matches.is_empty() {
                     excluded_filter_matches.push((line_idx, flat_matches));
@@ -772,5 +874,115 @@ mod tests {
         assert_eq!(res.count_for_rule(&active_inc.id), 3);
         assert_eq!(res.count_for_rule(&inactive_rule.id), 0);
         assert_eq!(res.count_for_rule(&exclude_rule.id), 1);
+    }
+
+    #[test]
+    fn test_measure_display_width_le_byte_len() {
+        use crate::buffer::measure_display_width;
+
+        let cases: Vec<Vec<u8>> = vec![
+            b"".to_vec(),
+            b"   \t\r\n".to_vec(),
+            b"hello world".to_vec(),
+            b"hello world   \r\n".to_vec(),
+            b"\x00\x01\x07\x08\x0b\x0c\x1b\x7f".to_vec(),
+            "한글 테스트 메시지".as_bytes().to_vec(),
+            "日本語ログ 12345 中文".as_bytes().to_vec(),
+            "😀🔥🚀🎉".as_bytes().to_vec(),
+            "👨‍👩‍👧‍👦".as_bytes().to_vec(),
+            "1️⃣❤️".as_bytes().to_vec(),
+            "e\u{0301}a\u{0300}\u{0308}".as_bytes().to_vec(),
+            // Special dashes & wide ligature characters
+            "\u{2E3A}".as_bytes().to_vec(),
+            "\u{2E3B}".as_bytes().to_vec(),
+            "\u{FDFD}".as_bytes().to_vec(),
+            // Lone continuation bytes
+            vec![0x80],
+            vec![0x80, 0x81, 0xbf],
+            // Overlong encodings
+            vec![0xc0, 0xaf],
+            vec![0xe0, 0x80, 0xaf],
+            vec![0xf0, 0x80, 0x80, 0xaf],
+            // Truncated 2-, 3-, and 4-byte UTF-8 sequences
+            vec![0xc2],
+            vec![0xe2, 0x82],
+            vec![0xf0, 0x9f, 0x98],
+            // Mixed valid + invalid + trailing whitespace
+            b"abc\xff\xfe\x80\xED\x95\x9C\xEA\xB8\x80\xf0\x9f   \t\n".to_vec(),
+            vec![0xff; 64],
+            // Random invalid boundary bytes
+            vec![0xc1, 0xbf, 0xe0, 0x9f, 0xbf, 0xf4, 0x90, 0x80, 0x80],
+        ];
+
+        for case in &cases {
+            let width = measure_display_width(case);
+            assert!(
+                width <= case.len(),
+                "measure_display_width({case:?}) = {width} exceeded byte len {}",
+                case.len()
+            );
+        }
+
+        // Verify every single valid Unicode scalar value satisfies width <= len_utf8
+        let mut utf8_buf = [0u8; 4];
+        for ch in '\0'..=char::MAX {
+            let s = ch.encode_utf8(&mut utf8_buf);
+            let b = s.as_bytes();
+            let w = measure_display_width(b);
+            assert!(
+                w <= b.len(),
+                "measure_display_width({ch:?} / U+{:04X}) = {w} exceeded byte len {}",
+                ch as u32,
+                b.len()
+            );
+        }
+    }
+
+    #[test]
+    fn test_execute_filtering_no_active_rules_fast_path_parity() {
+        let mut stream = StreamLogBuffer::new(100, 10);
+        stream.append_chunk(vec![
+            "01-01 00:00:00.000 1 1 I Tag: short".to_string(),
+            "01-01 00:00:00.100 1 1 I Tag: a much longer line with 한글 text".to_string(),
+            "01-01 00:00:00.200 1 1 I Tag: tie_len_xxxxxxxxxxxxxxxxxxxxxxxxxxxx".to_string(),
+            "01-01 00:00:00.300 1 1 I Tag: tie_len_yyyyyyyyyyyyyyyyyyyyyyyyyyyy".to_string(),
+        ]);
+        let inactive_rule = FilterRule {
+            id: uuid::Uuid::new_v4(),
+            text: "Tag".to_string(),
+            active: false,
+            ..Default::default()
+        };
+        let empty_text_rule = FilterRule {
+            id: uuid::Uuid::new_v4(),
+            text: String::new(),
+            active: true,
+            ..Default::default()
+        };
+        let rules = vec![inactive_rule.clone(), empty_text_rule.clone()];
+
+        let res = execute_filtering(&stream, &rules, true, None, 1).expect("fast path");
+        assert_eq!(res.visible_indices, vec![0, 1, 2, 3]);
+        assert_eq!(res.visible_styles.len(), 4);
+        assert!(res
+            .visible_styles
+            .iter()
+            .all(|s| !s.is_matched && s.bg_hex.is_none() && s.fg_hex == Some(0x808080)));
+        assert_eq!(res.visible_filter_matches.len(), 4);
+        assert!(res.visible_filter_matches.iter().all(|m| m.is_empty()));
+        assert!(res.excluded_filter_matches.is_empty());
+        assert_eq!(res.filter_counts, vec![0, 0]);
+        assert_eq!(res.count_for_rule(&inactive_rule.id), 0);
+        assert_eq!(res.count_for_rule(&empty_text_rule.id), 0);
+        assert_eq!(res.total_matched_lines, 0);
+        assert_eq!(res.widest_visible_source_idx, Some(2));
+        assert_eq!(
+            res.widest_visible_length,
+            crate::buffer::measure_display_width(stream.get_raw_line(2).unwrap())
+        );
+
+        // Verify cancellation is still honored on the empty-prepared fast path
+        let cancel = Arc::new(AtomicU64::new(99));
+        assert!(execute_filtering(&stream, &rules, false, Some(&cancel), 1).is_none());
     }
 }

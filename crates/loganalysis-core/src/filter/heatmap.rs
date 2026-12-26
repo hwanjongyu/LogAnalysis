@@ -81,24 +81,29 @@ impl HeatmapData {
 
         // Parallel reduction for high-throughput multi-core aggregation
         let merged_buckets = if total_lines >= 40_000 {
+            const CHUNK_SIZE: usize = 8192;
             visible_indices
-                .par_iter()
+                .par_chunks(CHUNK_SIZE)
                 .enumerate()
                 .fold(
                     || vec![HeatmapBucket::default(); actual_buckets],
-                    |mut acc, (vis_idx, &src_idx)| {
-                        let b_idx = (vis_idx * actual_buckets) / total_lines;
-                        let b_idx = b_idx.min(actual_buckets - 1);
+                    |mut acc, (chunk_idx, chunk)| {
+                        let base_idx = chunk_idx * CHUNK_SIZE;
+                        for (offset, &src_idx) in chunk.iter().enumerate() {
+                            let vis_idx = base_idx + offset;
+                            let b_idx = (vis_idx * actual_buckets) / total_lines;
+                            let b_idx = b_idx.min(actual_buckets - 1);
 
-                        let style = styles.get(vis_idx).copied().unwrap_or_default();
-                        let raw_line = source.get_raw_line(src_idx);
-                        let severity = detect_line_severity(raw_line, &style);
+                            let style = styles.get(vis_idx).copied().unwrap_or_default();
+                            let raw_line = source.get_raw_line(src_idx);
+                            let severity = detect_line_severity(raw_line, &style);
 
-                        match severity {
-                            LineSeverity::Error => acc[b_idx].error_count += 1,
-                            LineSeverity::Warning => acc[b_idx].warn_count += 1,
-                            LineSeverity::RuleMatch => acc[b_idx].match_count += 1,
-                            LineSeverity::Normal => {}
+                            match severity {
+                                LineSeverity::Error => acc[b_idx].error_count += 1,
+                                LineSeverity::Warning => acc[b_idx].warn_count += 1,
+                                LineSeverity::RuleMatch => acc[b_idx].match_count += 1,
+                                LineSeverity::Normal => {}
+                            }
                         }
                         acc
                     },
@@ -667,5 +672,75 @@ mod tests {
                 LineSeverity::RuleMatch
             );
         }
+    }
+
+    #[test]
+    fn test_heatmap_chunked_parallel_matches_sequential_45k() {
+        const TOTAL: usize = 45_000;
+        const BUCKETS: usize = 128;
+
+        let line_pool = [
+            "01-01 10:00:00.000 100 200 I Tag: normal info payload",
+            "01-01 10:00:01.000 100 200 E Tag: ERROR NullPointerException",
+            "01-01 10:00:02.000 100 200 W Tag: WARNING slow path",
+            "01-01 10:00:03.000 100 200 D Tag: verbose debug payload",
+        ];
+        let lines: Vec<&'static str> = (0..TOTAL).map(|i| line_pool[i % line_pool.len()]).collect();
+        let source = MockLogSource { lines };
+        let visible_indices: Vec<usize> = (0..TOTAL).collect();
+        let styles: Vec<ResolvedStyle> = (0..TOTAL)
+            .map(|i| {
+                if i % 97 == 0 {
+                    ResolvedStyle {
+                        bg_hex: Some(0x3b82f6),
+                        fg_hex: None,
+                        is_matched: true,
+                    }
+                } else {
+                    ResolvedStyle::default()
+                }
+            })
+            .collect();
+
+        let parallel_res = HeatmapData::compute(&source, &visible_indices, &styles, BUCKETS);
+
+        let mut expected_buckets = vec![HeatmapBucket::default(); BUCKETS];
+        for (b_idx, bucket) in expected_buckets.iter_mut().enumerate() {
+            let start_line = (b_idx * TOTAL) / BUCKETS;
+            let end_line = (((b_idx + 1) * TOTAL) / BUCKETS).saturating_sub(1);
+            bucket.start_line_index = start_line;
+            bucket.end_line_index = end_line.max(start_line);
+        }
+        let mut expected_errors = 0usize;
+        let mut expected_warnings = 0usize;
+        let mut expected_matches = 0usize;
+        for (vis_idx, &src_idx) in visible_indices.iter().enumerate() {
+            let b_idx = ((vis_idx * BUCKETS) / TOTAL).min(BUCKETS - 1);
+            let style = styles[vis_idx];
+            match detect_line_severity(source.get_raw_line(src_idx), &style) {
+                LineSeverity::Error => {
+                    expected_buckets[b_idx].error_count += 1;
+                    expected_errors += 1;
+                }
+                LineSeverity::Warning => {
+                    expected_buckets[b_idx].warn_count += 1;
+                    expected_warnings += 1;
+                }
+                LineSeverity::RuleMatch => {
+                    expected_buckets[b_idx].match_count += 1;
+                    expected_matches += 1;
+                }
+                LineSeverity::Normal => {}
+            }
+        }
+        let expected = HeatmapData {
+            buckets: expected_buckets,
+            total_errors: expected_errors,
+            total_warnings: expected_warnings,
+            total_matches: expected_matches,
+            total_lines: TOTAL,
+        };
+
+        assert_eq!(parallel_res, expected);
     }
 }
