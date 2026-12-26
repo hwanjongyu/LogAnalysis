@@ -1345,16 +1345,20 @@ impl LogAnalysisWorkspace {
         let resolved = selection::resolve_active_selection_pane(
             self.split_view.is_split_view,
             self.split_view.active_pane_is_secondary,
-            &self.selection,
-            self.filter_result.as_deref(),
-            (!self.primary_source_truncated)
-                .then_some(self.log_source.as_deref())
-                .flatten(),
-            &self.secondary_selection,
-            self.split_view.secondary_filter_result.as_deref(),
-            (!self.secondary_source_truncated)
-                .then_some(self.split_view.secondary_log_source.as_deref())
-                .flatten(),
+            selection::SelectionPaneRef {
+                selection: &self.selection,
+                filter_result: self.filter_result.as_deref(),
+                log_source: (!self.primary_source_truncated)
+                    .then_some(self.log_source.as_deref())
+                    .flatten(),
+            },
+            selection::SelectionPaneRef {
+                selection: &self.secondary_selection,
+                filter_result: self.split_view.secondary_filter_result.as_deref(),
+                log_source: (!self.secondary_source_truncated)
+                    .then_some(self.split_view.secondary_log_source.as_deref())
+                    .flatten(),
+            },
         )
         .map(|(is_secondary_pane, sel, res, _src)| {
             (

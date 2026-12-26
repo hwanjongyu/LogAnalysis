@@ -21,7 +21,9 @@ pub use rule_row::{
     FilterRowStyle, FILTER_DOCK_TAB_BAR_HEIGHT_PX, FILTER_DOCK_TOOLBAR_HEIGHT_PX,
     FILTER_ROW_FIRST_EXTRA_TOP_PX, FILTER_ROW_HEIGHT_PX, FILTER_ROW_SLOT_PX, FILTER_ROW_SLOT_PY_PX,
 };
-use rule_row::{filter_row_slot_px, render_filter_rule_search_box, render_filter_rule_slot};
+use rule_row::{
+    filter_row_slot_px, render_filter_rule_search_box, render_filter_rule_slot, FilterRuleSlotProps,
+};
 
 /// Renders an interactive splitter/divider between Filter Dock and Log Viewport.
 pub fn render_filter_dock_splitter(
@@ -571,14 +573,16 @@ pub fn render_filter_dock(
                                 .map(|(vis_idx, (r_idx, rule))| {
                                     render_filter_rule_slot(
                                         workspace,
-                                        vis_idx,
-                                        r_idx,
-                                        rule,
-                                        total_rules,
-                                        is_filtering_rules,
-                                        is_internal_rule_drag,
-                                        is_compact,
-                                        show_edit_btn,
+                                        FilterRuleSlotProps {
+                                            vis_idx,
+                                            r_idx,
+                                            rule,
+                                            total_rules,
+                                            is_filtering_rules,
+                                            is_internal_rule_drag,
+                                            is_compact,
+                                            show_edit_btn,
+                                        },
                                         cx,
                                     )
                                 })

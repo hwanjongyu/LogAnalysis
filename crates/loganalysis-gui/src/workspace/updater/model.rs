@@ -231,7 +231,6 @@ pub struct UpdateNotificationVisibility {
 }
 
 /// Evaluates whether the floating bottom-right update toast should be rendered.
-#[allow(clippy::too_many_arguments)]
 pub fn should_show_update_toast(
     state: &UpdateCheckState,
     settings: &UpdateSettings,
@@ -277,7 +276,6 @@ pub fn should_show_status_update_pill(state: &UpdateCheckState, settings: &Updat
 }
 
 /// Resolves combined visibility across all three Option A update notification surfaces.
-#[allow(clippy::too_many_arguments)]
 pub fn resolve_update_notification_visibility(
     state: &UpdateCheckState,
     settings: &UpdateSettings,

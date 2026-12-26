@@ -197,17 +197,19 @@ fn try_selection_pane<'a>(
     Some((is_secondary, sel, res, src))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SelectionPaneRef<'a> {
+    pub selection: &'a SelectionModel,
+    pub filter_result: Option<&'a FilterResult>,
+    pub log_source: Option<&'a ActiveLogSource>,
+}
+
 /// Resolves the active non-empty, non-truncated selection pane across Primary and Secondary split panes.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_active_selection_pane<'a>(
     is_split_view: bool,
     active_pane_is_secondary: bool,
-    primary_selection: &'a SelectionModel,
-    primary_filter_result: Option<&'a FilterResult>,
-    primary_log_source: Option<&'a ActiveLogSource>,
-    secondary_selection: &'a SelectionModel,
-    secondary_filter_result: Option<&'a FilterResult>,
-    secondary_log_source: Option<&'a ActiveLogSource>,
+    primary: SelectionPaneRef<'a>,
+    secondary: SelectionPaneRef<'a>,
 ) -> Option<(
     bool,
     &'a SelectionModel,
@@ -217,32 +219,32 @@ pub(crate) fn resolve_active_selection_pane<'a>(
     if is_split_view && active_pane_is_secondary {
         try_selection_pane(
             true,
-            secondary_selection,
-            secondary_filter_result,
-            secondary_log_source,
+            secondary.selection,
+            secondary.filter_result,
+            secondary.log_source,
         )
         .or_else(|| {
             try_selection_pane(
                 false,
-                primary_selection,
-                primary_filter_result,
-                primary_log_source,
+                primary.selection,
+                primary.filter_result,
+                primary.log_source,
             )
         })
     } else {
         try_selection_pane(
             false,
-            primary_selection,
-            primary_filter_result,
-            primary_log_source,
+            primary.selection,
+            primary.filter_result,
+            primary.log_source,
         )
         .or_else(|| {
             if is_split_view {
                 try_selection_pane(
                     true,
-                    secondary_selection,
-                    secondary_filter_result,
-                    secondary_log_source,
+                    secondary.selection,
+                    secondary.filter_result,
+                    secondary.log_source,
                 )
             } else {
                 None
@@ -310,46 +312,41 @@ fn build_active_selected_line(
 }
 
 /// Resolves the active selected log line across Primary and (when split view is active) Secondary panes.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_active_selected_line_from_panes(
     is_split_view: bool,
     active_pane_is_secondary: bool,
-    primary_selection: &SelectionModel,
-    primary_filter_result: Option<&FilterResult>,
-    primary_log_source: Option<&ActiveLogSource>,
-    secondary_selection: &SelectionModel,
-    secondary_filter_result: Option<&FilterResult>,
-    secondary_log_source: Option<&ActiveLogSource>,
+    primary: SelectionPaneRef<'_>,
+    secondary: SelectionPaneRef<'_>,
 ) -> Option<ActiveSelectedLine> {
     if is_split_view && active_pane_is_secondary {
         build_active_selected_line(
             true,
-            secondary_selection,
-            secondary_filter_result,
-            secondary_log_source,
+            secondary.selection,
+            secondary.filter_result,
+            secondary.log_source,
         )
         .or_else(|| {
             build_active_selected_line(
                 false,
-                primary_selection,
-                primary_filter_result,
-                primary_log_source,
+                primary.selection,
+                primary.filter_result,
+                primary.log_source,
             )
         })
     } else {
         build_active_selected_line(
             false,
-            primary_selection,
-            primary_filter_result,
-            primary_log_source,
+            primary.selection,
+            primary.filter_result,
+            primary.log_source,
         )
         .or_else(|| {
             if is_split_view {
                 build_active_selected_line(
                     true,
-                    secondary_selection,
-                    secondary_filter_result,
-                    secondary_log_source,
+                    secondary.selection,
+                    secondary.filter_result,
+                    secondary.log_source,
                 )
             } else {
                 None
@@ -378,16 +375,20 @@ impl LogAnalysisWorkspace {
         resolve_active_selected_line_from_panes(
             self.split_view.is_split_view,
             self.split_view.active_pane_is_secondary,
-            &self.selection,
-            self.filter_result.as_deref(),
-            (!self.primary_source_truncated)
-                .then_some(self.log_source.as_deref())
-                .flatten(),
-            &self.secondary_selection,
-            self.split_view.secondary_filter_result.as_deref(),
-            (!self.secondary_source_truncated)
-                .then_some(self.split_view.secondary_log_source.as_deref())
-                .flatten(),
+            SelectionPaneRef {
+                selection: &self.selection,
+                filter_result: self.filter_result.as_deref(),
+                log_source: (!self.primary_source_truncated)
+                    .then_some(self.log_source.as_deref())
+                    .flatten(),
+            },
+            SelectionPaneRef {
+                selection: &self.secondary_selection,
+                filter_result: self.split_view.secondary_filter_result.as_deref(),
+                log_source: (!self.secondary_source_truncated)
+                    .then_some(self.split_view.secondary_log_source.as_deref())
+                    .flatten(),
+            },
         )
     }
 
@@ -645,16 +646,20 @@ impl LogAnalysisWorkspace {
         let Some((copied_is_secondary, sel, res, src)) = resolve_active_selection_pane(
             self.split_view.is_split_view,
             self.split_view.active_pane_is_secondary,
-            &self.selection,
-            self.filter_result.as_deref(),
-            (!self.primary_source_truncated)
-                .then_some(self.log_source.as_deref())
-                .flatten(),
-            &self.secondary_selection,
-            self.split_view.secondary_filter_result.as_deref(),
-            (!self.secondary_source_truncated)
-                .then_some(self.split_view.secondary_log_source.as_deref())
-                .flatten(),
+            SelectionPaneRef {
+                selection: &self.selection,
+                filter_result: self.filter_result.as_deref(),
+                log_source: (!self.primary_source_truncated)
+                    .then_some(self.log_source.as_deref())
+                    .flatten(),
+            },
+            SelectionPaneRef {
+                selection: &self.secondary_selection,
+                filter_result: self.split_view.secondary_filter_result.as_deref(),
+                log_source: (!self.secondary_source_truncated)
+                    .then_some(self.split_view.secondary_log_source.as_deref())
+                    .flatten(),
+            },
         ) else {
             self.status_text = "No log line selected to copy".into();
             cx.notify();

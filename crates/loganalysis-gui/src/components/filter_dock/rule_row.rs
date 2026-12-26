@@ -246,19 +246,32 @@ pub(super) fn render_filter_rule_search_box(
         })
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct FilterRuleSlotProps<'a> {
+    pub vis_idx: usize,
+    pub r_idx: usize,
+    pub rule: &'a loganalysis_core::FilterRule,
+    pub total_rules: usize,
+    pub is_filtering_rules: bool,
+    pub is_internal_rule_drag: bool,
+    pub is_compact: bool,
+    pub show_edit_btn: bool,
+}
+
 pub(super) fn render_filter_rule_slot(
     workspace: &LogAnalysisWorkspace,
-    vis_idx: usize,
-    r_idx: usize,
-    rule: &loganalysis_core::FilterRule,
-    total_rules: usize,
-    is_filtering_rules: bool,
-    is_internal_rule_drag: bool,
-    is_compact: bool,
-    show_edit_btn: bool,
+    props: FilterRuleSlotProps<'_>,
     cx: &mut Context<LogAnalysisWorkspace>,
 ) -> AnyElement {
+    let FilterRuleSlotProps {
+        vis_idx,
+        r_idx,
+        rule,
+        total_rules,
+        is_filtering_rules,
+        is_internal_rule_drag,
+        is_compact,
+        show_edit_btn,
+    } = props;
     let theme = workspace.theme;
     let active_tab_index = workspace.filters.active_tab_index;
     let rule_id = rule.id;

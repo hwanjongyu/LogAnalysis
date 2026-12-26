@@ -12,24 +12,22 @@ pub struct SearchOutcomeUpdate {
     pub match_status: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SearchGenerationSnapshot {
+    pub search_gen: u64,
+    pub source_gen: u64,
+    pub filter_gen: u64,
+    pub total_trimmed: Option<usize>,
+}
+
 /// Validates that an async search result is still current across search generation,
 /// log source generation, filter generation, and ADB ring-buffer trim offset.
 #[inline]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn is_search_result_current(
-    current_search_gen: u64,
-    job_search_gen: u64,
-    current_source_gen: u64,
-    job_source_gen: u64,
-    current_filter_gen: u64,
-    job_filter_gen: u64,
-    current_total_trimmed: Option<usize>,
-    job_total_trimmed: usize,
+    current: SearchGenerationSnapshot,
+    job: SearchGenerationSnapshot,
 ) -> bool {
-    current_search_gen == job_search_gen
-        && current_source_gen == job_source_gen
-        && current_filter_gen == job_filter_gen
-        && current_total_trimmed == Some(job_total_trimmed)
+    current == job
 }
 
 pub fn format_search_outcome(
@@ -167,16 +165,19 @@ impl LogAnalysisWorkspace {
                     let current_filter_gen = workspace.filters.current_cancel_gen();
                     let current_total_trimmed =
                         workspace.log_source.as_ref().map(|s| s.total_trimmed());
-                    if !is_search_result_current(
-                        current_search_gen,
-                        generation,
-                        workspace.primary_source_gen,
-                        snapshot_source_gen,
-                        current_filter_gen,
-                        snapshot_filter_gen,
-                        current_total_trimmed,
-                        snapshot_total_trimmed,
-                    ) {
+                    let current = SearchGenerationSnapshot {
+                        search_gen: current_search_gen,
+                        source_gen: workspace.primary_source_gen,
+                        filter_gen: current_filter_gen,
+                        total_trimmed: current_total_trimmed,
+                    };
+                    let job = SearchGenerationSnapshot {
+                        search_gen: generation,
+                        source_gen: snapshot_source_gen,
+                        filter_gen: snapshot_filter_gen,
+                        total_trimmed: Some(snapshot_total_trimmed),
+                    };
+                    if !is_search_result_current(current, job) {
                         return;
                     }
 
@@ -335,60 +336,61 @@ mod tests {
 
     #[test]
     fn test_is_search_result_current_rejects_stale_filter_source_or_trim() {
-        use super::is_search_result_current;
+        use super::{is_search_result_current, SearchGenerationSnapshot};
+
+        let job = SearchGenerationSnapshot {
+            search_gen: 10,
+            source_gen: 2,
+            filter_gen: 5,
+            total_trimmed: Some(100),
+        };
 
         // All 4 dimensions match -> accepted
-        assert!(is_search_result_current(10, 10, 2, 2, 5, 5, Some(100), 100));
+        assert!(is_search_result_current(job, job));
 
         // Stale search_gen (superseded search or abort_ongoing_searches) -> rejected
         assert!(!is_search_result_current(
-            11,
-            10,
-            2,
-            2,
-            5,
-            5,
-            Some(100),
-            100
+            SearchGenerationSnapshot {
+                search_gen: 11,
+                ..job
+            },
+            job,
         ));
 
         // Stale source_gen (file/stream replaced) -> rejected
         assert!(!is_search_result_current(
-            10,
-            10,
-            3,
-            2,
-            5,
-            5,
-            Some(100),
-            100
+            SearchGenerationSnapshot {
+                source_gen: 3,
+                ..job
+            },
+            job,
         ));
 
         // Stale filter_gen (filters reapplied) -> rejected
         assert!(!is_search_result_current(
-            10,
-            10,
-            2,
-            2,
-            6,
-            5,
-            Some(100),
-            100
+            SearchGenerationSnapshot {
+                filter_gen: 6,
+                ..job
+            },
+            job,
         ));
 
         // Stale total_trimmed (ADB ring buffer trimmed) -> rejected
         assert!(!is_search_result_current(
-            10,
-            10,
-            2,
-            2,
-            5,
-            5,
-            Some(150),
-            100
+            SearchGenerationSnapshot {
+                total_trimmed: Some(150),
+                ..job
+            },
+            job,
         ));
 
         // Missing log_source -> rejected
-        assert!(!is_search_result_current(10, 10, 2, 2, 5, 5, None, 100));
+        assert!(!is_search_result_current(
+            SearchGenerationSnapshot {
+                total_trimmed: None,
+                ..job
+            },
+            job,
+        ));
     }
 }

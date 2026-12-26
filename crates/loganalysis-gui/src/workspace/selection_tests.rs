@@ -1,4 +1,4 @@
-use super::resolve_active_selected_line_from_panes;
+use super::{resolve_active_selected_line_from_panes, SelectionPaneRef};
 use crate::selection::SelectionModel;
 use loganalysis_core::{ActiveLogSource, FilterResult, StreamLogBuffer};
 
@@ -33,12 +33,16 @@ fn test_resolve_active_selected_line_split_panes_and_bounds() {
     assert!(resolve_active_selected_line_from_panes(
         false,
         true,
-        &primary_sel,
-        Some(&primary_res),
-        Some(&primary_src),
-        &secondary_sel,
-        Some(&secondary_res),
-        Some(&secondary_src),
+        SelectionPaneRef {
+            selection: &primary_sel,
+            filter_result: Some(&primary_res),
+            log_source: Some(&primary_src),
+        },
+        SelectionPaneRef {
+            selection: &secondary_sel,
+            filter_result: Some(&secondary_res),
+            log_source: Some(&secondary_src),
+        },
     )
     .is_none());
 
@@ -46,12 +50,16 @@ fn test_resolve_active_selected_line_split_panes_and_bounds() {
     let fallback_sec = resolve_active_selected_line_from_panes(
         true,
         false,
-        &primary_sel,
-        Some(&primary_res),
-        Some(&primary_src),
-        &secondary_sel,
-        Some(&secondary_res),
-        Some(&secondary_src),
+        SelectionPaneRef {
+            selection: &primary_sel,
+            filter_result: Some(&primary_res),
+            log_source: Some(&primary_src),
+        },
+        SelectionPaneRef {
+            selection: &secondary_sel,
+            filter_result: Some(&secondary_res),
+            log_source: Some(&secondary_src),
+        },
     )
     .expect("should fall back to secondary when split view is active");
     assert!(fallback_sec.is_secondary_pane);
@@ -66,12 +74,16 @@ fn test_resolve_active_selected_line_split_panes_and_bounds() {
     let active_sec = resolve_active_selected_line_from_panes(
         true,
         true,
-        &primary_sel,
-        Some(&primary_res),
-        Some(&primary_src),
-        &secondary_sel,
-        Some(&secondary_res),
-        Some(&secondary_src),
+        SelectionPaneRef {
+            selection: &primary_sel,
+            filter_result: Some(&primary_res),
+            log_source: Some(&primary_src),
+        },
+        SelectionPaneRef {
+            selection: &secondary_sel,
+            filter_result: Some(&secondary_res),
+            log_source: Some(&secondary_src),
+        },
     )
     .unwrap();
     assert!(active_sec.is_secondary_pane);
@@ -80,12 +92,16 @@ fn test_resolve_active_selected_line_split_panes_and_bounds() {
     let active_pri = resolve_active_selected_line_from_panes(
         true,
         false,
-        &primary_sel,
-        Some(&primary_res),
-        Some(&primary_src),
-        &secondary_sel,
-        Some(&secondary_res),
-        Some(&secondary_src),
+        SelectionPaneRef {
+            selection: &primary_sel,
+            filter_result: Some(&primary_res),
+            log_source: Some(&primary_src),
+        },
+        SelectionPaneRef {
+            selection: &secondary_sel,
+            filter_result: Some(&secondary_res),
+            log_source: Some(&secondary_src),
+        },
     )
     .unwrap();
     assert!(!active_pri.is_secondary_pane);
@@ -96,24 +112,32 @@ fn test_resolve_active_selected_line_split_panes_and_bounds() {
     let oob = resolve_active_selected_line_from_panes(
         false,
         false,
-        &primary_sel,
-        Some(&primary_res),
-        Some(&primary_src),
-        &secondary_sel,
-        Some(&secondary_res),
-        Some(&secondary_src),
+        SelectionPaneRef {
+            selection: &primary_sel,
+            filter_result: Some(&primary_res),
+            log_source: Some(&primary_src),
+        },
+        SelectionPaneRef {
+            selection: &secondary_sel,
+            filter_result: Some(&secondary_res),
+            log_source: Some(&secondary_src),
+        },
     );
     assert!(oob.is_none());
 
     let oob_primary_fallback = resolve_active_selected_line_from_panes(
         true,
         false,
-        &primary_sel,
-        Some(&primary_res),
-        Some(&primary_src),
-        &secondary_sel,
-        Some(&secondary_res),
-        Some(&secondary_src),
+        SelectionPaneRef {
+            selection: &primary_sel,
+            filter_result: Some(&primary_res),
+            log_source: Some(&primary_src),
+        },
+        SelectionPaneRef {
+            selection: &secondary_sel,
+            filter_result: Some(&secondary_res),
+            log_source: Some(&secondary_src),
+        },
     )
     .expect("OOB primary should fall back to valid secondary in split view");
     assert!(oob_primary_fallback.is_secondary_pane);
@@ -124,12 +148,16 @@ fn test_resolve_active_selected_line_split_panes_and_bounds() {
     let oob_secondary_fallback = resolve_active_selected_line_from_panes(
         true,
         true,
-        &primary_sel,
-        Some(&primary_res),
-        Some(&primary_src),
-        &secondary_sel,
-        Some(&secondary_res),
-        Some(&secondary_src),
+        SelectionPaneRef {
+            selection: &primary_sel,
+            filter_result: Some(&primary_res),
+            log_source: Some(&primary_src),
+        },
+        SelectionPaneRef {
+            selection: &secondary_sel,
+            filter_result: Some(&secondary_res),
+            log_source: Some(&secondary_src),
+        },
     )
     .expect("OOB secondary should fall back to valid primary in split view");
     assert!(!oob_secondary_fallback.is_secondary_pane);
@@ -140,12 +168,16 @@ fn test_resolve_active_selected_line_split_panes_and_bounds() {
     let single_pane_ignores_secondary = resolve_active_selected_line_from_panes(
         false,
         true,
-        &primary_sel,
-        Some(&primary_res),
-        Some(&primary_src),
-        &secondary_sel,
-        Some(&secondary_res),
-        Some(&secondary_src),
+        SelectionPaneRef {
+            selection: &primary_sel,
+            filter_result: Some(&primary_res),
+            log_source: Some(&primary_src),
+        },
+        SelectionPaneRef {
+            selection: &secondary_sel,
+            filter_result: Some(&secondary_res),
+            log_source: Some(&secondary_src),
+        },
     )
     .unwrap();
     assert!(!single_pane_ignores_secondary.is_secondary_pane);
@@ -155,12 +187,16 @@ fn test_resolve_active_selected_line_split_panes_and_bounds() {
     let trimmed_pri = resolve_active_selected_line_from_panes(
         false,
         false,
-        &primary_sel,
-        Some(&primary_res),
-        Some(&primary_src),
-        &secondary_sel,
-        Some(&secondary_res),
-        Some(&secondary_src),
+        SelectionPaneRef {
+            selection: &primary_sel,
+            filter_result: Some(&primary_res),
+            log_source: Some(&primary_src),
+        },
+        SelectionPaneRef {
+            selection: &secondary_sel,
+            filter_result: Some(&secondary_res),
+            log_source: Some(&secondary_src),
+        },
     )
     .unwrap();
     assert!(!trimmed_pri.line_text.ends_with('\n'));
@@ -184,12 +220,16 @@ fn test_resolve_active_selected_line_split_panes_and_bounds() {
     let post_trim = resolve_active_selected_line_from_panes(
         false,
         false,
-        &primary_sel,
-        Some(&trimmed_res),
-        Some(&trimmed_src),
-        &secondary_sel,
-        Some(&secondary_res),
-        Some(&secondary_src),
+        SelectionPaneRef {
+            selection: &primary_sel,
+            filter_result: Some(&trimmed_res),
+            log_source: Some(&trimmed_src),
+        },
+        SelectionPaneRef {
+            selection: &secondary_sel,
+            filter_result: Some(&secondary_res),
+            log_source: Some(&secondary_src),
+        },
     )
     .unwrap();
     assert_eq!(post_trim.source_idx, 0);
@@ -301,12 +341,16 @@ fn test_resolve_active_selected_line_mmap_truncation_guards() {
     let baseline_pri = resolve_active_selected_line_from_panes(
         true,
         false,
-        &pri_sel,
-        Some(&pri_res),
-        Some(&pri_src),
-        &sec_sel,
-        Some(&sec_res),
-        Some(&sec_src),
+        SelectionPaneRef {
+            selection: &pri_sel,
+            filter_result: Some(&pri_res),
+            log_source: Some(&pri_src),
+        },
+        SelectionPaneRef {
+            selection: &sec_sel,
+            filter_result: Some(&sec_res),
+            log_source: Some(&sec_src),
+        },
     )
     .expect("healthy primary selection");
     assert!(!baseline_pri.is_secondary_pane);
@@ -316,12 +360,16 @@ fn test_resolve_active_selected_line_mmap_truncation_guards() {
     let baseline_sec = resolve_active_selected_line_from_panes(
         true,
         true,
-        &pri_sel,
-        Some(&pri_res),
-        Some(&pri_src),
-        &sec_sel,
-        Some(&sec_res),
-        Some(&sec_src),
+        SelectionPaneRef {
+            selection: &pri_sel,
+            filter_result: Some(&pri_res),
+            log_source: Some(&pri_src),
+        },
+        SelectionPaneRef {
+            selection: &sec_sel,
+            filter_result: Some(&sec_res),
+            log_source: Some(&sec_src),
+        },
     )
     .expect("healthy secondary selection");
     assert!(baseline_sec.is_secondary_pane);
@@ -342,12 +390,16 @@ fn test_resolve_active_selected_line_mmap_truncation_guards() {
         assert!(resolve_active_selected_line_from_panes(
             false,
             false,
-            &pri_sel,
-            Some(&pri_res),
-            Some(&pri_src),
-            &sec_sel,
-            Some(&sec_res),
-            Some(&sec_src),
+            SelectionPaneRef {
+                selection: &pri_sel,
+                filter_result: Some(&pri_res),
+                log_source: Some(&pri_src),
+            },
+            SelectionPaneRef {
+                selection: &sec_sel,
+                filter_result: Some(&sec_res),
+                log_source: Some(&sec_src),
+            },
         )
         .is_none());
 
@@ -355,12 +407,16 @@ fn test_resolve_active_selected_line_mmap_truncation_guards() {
         let fallback_to_sec = resolve_active_selected_line_from_panes(
             true,
             false,
-            &pri_sel,
-            Some(&pri_res),
-            Some(&pri_src),
-            &sec_sel,
-            Some(&sec_res),
-            Some(&sec_src),
+            SelectionPaneRef {
+                selection: &pri_sel,
+                filter_result: Some(&pri_res),
+                log_source: Some(&pri_src),
+            },
+            SelectionPaneRef {
+                selection: &sec_sel,
+                filter_result: Some(&sec_res),
+                log_source: Some(&sec_src),
+            },
         )
         .expect("split view falls back to healthy secondary");
         assert!(fallback_to_sec.is_secondary_pane);
@@ -374,23 +430,31 @@ fn test_resolve_active_selected_line_mmap_truncation_guards() {
         assert!(resolve_active_selected_line_from_panes(
             true,
             true,
-            &pri_sel,
-            Some(&pri_res),
-            Some(&pri_src),
-            &sec_sel,
-            Some(&sec_res),
-            Some(&sec_src),
+            SelectionPaneRef {
+                selection: &pri_sel,
+                filter_result: Some(&pri_res),
+                log_source: Some(&pri_src),
+            },
+            SelectionPaneRef {
+                selection: &sec_sel,
+                filter_result: Some(&sec_res),
+                log_source: Some(&sec_src),
+            },
         )
         .is_none());
         assert!(resolve_active_selected_line_from_panes(
             true,
             false,
-            &pri_sel,
-            Some(&pri_res),
-            Some(&pri_src),
-            &sec_sel,
-            Some(&sec_res),
-            Some(&sec_src),
+            SelectionPaneRef {
+                selection: &pri_sel,
+                filter_result: Some(&pri_res),
+                log_source: Some(&pri_src),
+            },
+            SelectionPaneRef {
+                selection: &sec_sel,
+                filter_result: Some(&sec_res),
+                log_source: Some(&sec_src),
+            },
         )
         .is_none());
     }
@@ -414,12 +478,16 @@ fn test_resolve_active_selected_line_mmap_truncation_guards() {
     let merged_ok = resolve_active_selected_line_from_panes(
         false,
         false,
-        &merged_sel,
-        Some(&merged_res),
-        Some(&merged_src),
-        &SelectionModel::new(),
-        None,
-        None,
+        SelectionPaneRef {
+            selection: &merged_sel,
+            filter_result: Some(&merged_res),
+            log_source: Some(&merged_src),
+        },
+        SelectionPaneRef {
+            selection: &SelectionModel::new(),
+            filter_result: None,
+            log_source: None,
+        },
     )
     .expect("healthy merged selection");
     assert_eq!(merged_ok.source_idx, 800);
@@ -432,12 +500,16 @@ fn test_resolve_active_selected_line_mmap_truncation_guards() {
         assert!(resolve_active_selected_line_from_panes(
             false,
             false,
-            &merged_sel,
-            Some(&merged_res),
-            Some(&merged_src),
-            &SelectionModel::new(),
-            None,
-            None,
+            SelectionPaneRef {
+                selection: &merged_sel,
+                filter_result: Some(&merged_res),
+                log_source: Some(&merged_src),
+            },
+            SelectionPaneRef {
+                selection: &SelectionModel::new(),
+                filter_result: None,
+                log_source: None,
+            },
         )
         .is_none());
     }
@@ -774,12 +846,16 @@ fn test_resolve_active_selection_pane_split_view() {
     assert!(resolve_active_selection_pane(
         false,
         true,
-        &pri_sel,
-        Some(&pri_res),
-        Some(&pri_src),
-        &sec_sel,
-        Some(&sec_res),
-        Some(&sec_src),
+        SelectionPaneRef {
+            selection: &pri_sel,
+            filter_result: Some(&pri_res),
+            log_source: Some(&pri_src),
+        },
+        SelectionPaneRef {
+            selection: &sec_sel,
+            filter_result: Some(&sec_res),
+            log_source: Some(&sec_src),
+        },
     )
     .is_none());
 
@@ -787,12 +863,16 @@ fn test_resolve_active_selection_pane_split_view() {
     let (is_sec, _, _, _) = resolve_active_selection_pane(
         true,
         false,
-        &pri_sel,
-        Some(&pri_res),
-        Some(&pri_src),
-        &sec_sel,
-        Some(&sec_res),
-        Some(&sec_src),
+        SelectionPaneRef {
+            selection: &pri_sel,
+            filter_result: Some(&pri_res),
+            log_source: Some(&pri_src),
+        },
+        SelectionPaneRef {
+            selection: &sec_sel,
+            filter_result: Some(&sec_res),
+            log_source: Some(&sec_src),
+        },
     )
     .expect("fallback to secondary");
     assert!(is_sec);
@@ -802,12 +882,16 @@ fn test_resolve_active_selection_pane_split_view() {
     let (is_sec, _, _, _) = resolve_active_selection_pane(
         true,
         true,
-        &pri_sel,
-        Some(&pri_res),
-        Some(&pri_src),
-        &sec_sel,
-        Some(&sec_res),
-        Some(&sec_src),
+        SelectionPaneRef {
+            selection: &pri_sel,
+            filter_result: Some(&pri_res),
+            log_source: Some(&pri_src),
+        },
+        SelectionPaneRef {
+            selection: &sec_sel,
+            filter_result: Some(&sec_res),
+            log_source: Some(&sec_src),
+        },
     )
     .expect("secondary active");
     assert!(is_sec);
@@ -815,12 +899,16 @@ fn test_resolve_active_selection_pane_split_view() {
     let (is_sec, _, _, _) = resolve_active_selection_pane(
         true,
         false,
-        &pri_sel,
-        Some(&pri_res),
-        Some(&pri_src),
-        &sec_sel,
-        Some(&sec_res),
-        Some(&sec_src),
+        SelectionPaneRef {
+            selection: &pri_sel,
+            filter_result: Some(&pri_res),
+            log_source: Some(&pri_src),
+        },
+        SelectionPaneRef {
+            selection: &sec_sel,
+            filter_result: Some(&sec_res),
+            log_source: Some(&sec_src),
+        },
     )
     .expect("primary active");
     assert!(!is_sec);
@@ -830,12 +918,16 @@ fn test_resolve_active_selection_pane_split_view() {
     let (is_sec, _, _, _) = resolve_active_selection_pane(
         true,
         true,
-        &pri_sel,
-        Some(&pri_res),
-        Some(&pri_src),
-        &sec_sel,
-        Some(&sec_res),
-        Some(&sec_src),
+        SelectionPaneRef {
+            selection: &pri_sel,
+            filter_result: Some(&pri_res),
+            log_source: Some(&pri_src),
+        },
+        SelectionPaneRef {
+            selection: &sec_sel,
+            filter_result: Some(&sec_res),
+            log_source: Some(&sec_src),
+        },
     )
     .expect("fallback to primary");
     assert!(!is_sec);
