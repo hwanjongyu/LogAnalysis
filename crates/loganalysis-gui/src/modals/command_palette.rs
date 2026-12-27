@@ -1,6 +1,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
+use crate::components::primitives::{modal_backdrop, modal_card};
 use crate::workspace::LogAnalysisWorkspace;
 
 /// Steps a 0-based list selection index forward (`down`) or backward (`up`) within `0..len`.
@@ -520,121 +521,104 @@ pub fn render_command_palette(
     };
 
     Some(
-        div()
-            .id("modal-overlay-command-palette")
-            .occlude()
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x00000088))
-            .flex()
-            .flex_col()
-            .items_center()
-            .pt(px(72.0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _window, cx| {
-                    this.close_command_palette(cx);
-                }),
-            )
-            .child(
-                div()
-                    .id("command-palette-card")
-                    .w(px(600.0))
-                    .max_h(px(480.0))
-                    .bg(theme.bg_card)
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .shadow_xl()
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .child(div().h(px(1.0)).w_full().bg(theme.border_highlight))
-                    .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" {
-                            this.close_command_palette(cx);
-                            cx.stop_propagation();
-                        } else if event.keystroke.key == "up" {
-                            let query = this.palette_input.read(cx).text().to_string();
-                            let matches_len = this.get_filtered_palette_commands(&query).len();
-                            if let Some(next) = step_list_selection(
-                                this.command_palette.selected_index,
-                                matches_len,
-                                false,
-                            ) {
-                                this.command_palette.selected_index = next;
-                                this.palette_scroll_handle.scroll_to_item(next);
-                                cx.notify();
-                            }
-                            cx.stop_propagation();
-                        } else if event.keystroke.key == "down" {
-                            let query = this.palette_input.read(cx).text().to_string();
-                            let matches = this.get_filtered_palette_commands(&query);
-                            if let Some(next) = step_list_selection(
-                                this.command_palette.selected_index,
-                                matches.len(),
-                                true,
-                            ) {
-                                this.command_palette.selected_index = next;
-                                this.palette_scroll_handle.scroll_to_item(next);
-                                cx.notify();
-                            }
-                            cx.stop_propagation();
-                        } else if event.keystroke.key == "enter" {
-                            this.submit_command_palette(Some(window), cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+        modal_backdrop(
+            "modal-overlay-command-palette",
+            rgba(0x00000088),
+            Some(px(72.0)),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _window, cx| {
+                this.close_command_palette(cx);
+            }),
+        )
+        .child(
+            modal_card("command-palette-card", 600.0, theme.bg_card, theme)
+                .max_h(px(480.0))
+                .flex()
+                .flex_col()
+                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.close_command_palette(cx);
                         cx.stop_propagation();
-                    })
-                    // Top Input Row
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_3()
-                            .py_2p5()
-                            .bg(theme.bg_card)
-                            .border_b_1()
-                            .border_color(theme.border)
-                            .child(
-                                div()
-                                    .text_size(px(14.0))
-                                    .text_color(theme.accent)
-                                    .child(">"),
-                            )
-                            .child(div().flex_1().child(workspace.palette_input.clone())),
-                    )
-                    // Commands List
-                    .child(items_el)
-                    // Bottom Keyboard Hint Footer
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px_3()
-                            .py_1p5()
-                            .bg(theme.bg_header)
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child("↑↓ navigate")
-                                    .child("↵ select")
-                                    .child("esc dismiss"),
-                            )
-                            .child(format!("{} commands", commands.len())),
-                    ),
-            ),
+                    } else if event.keystroke.key == "up" {
+                        let query = this.palette_input.read(cx).text().to_string();
+                        let matches_len = this.get_filtered_palette_commands(&query).len();
+                        if let Some(next) = step_list_selection(
+                            this.command_palette.selected_index,
+                            matches_len,
+                            false,
+                        ) {
+                            this.command_palette.selected_index = next;
+                            this.palette_scroll_handle.scroll_to_item(next);
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    } else if event.keystroke.key == "down" {
+                        let query = this.palette_input.read(cx).text().to_string();
+                        let matches = this.get_filtered_palette_commands(&query);
+                        if let Some(next) = step_list_selection(
+                            this.command_palette.selected_index,
+                            matches.len(),
+                            true,
+                        ) {
+                            this.command_palette.selected_index = next;
+                            this.palette_scroll_handle.scroll_to_item(next);
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    } else if event.keystroke.key == "enter" {
+                        this.submit_command_palette(Some(window), cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                // Top Input Row
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_2p5()
+                        .bg(theme.bg_card)
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .text_color(theme.accent)
+                                .child(">"),
+                        )
+                        .child(div().flex_1().child(workspace.palette_input.clone())),
+                )
+                // Commands List
+                .child(items_el)
+                // Bottom Keyboard Hint Footer
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px_3()
+                        .py_1p5()
+                        .bg(theme.bg_header)
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .child("↑↓ navigate")
+                                .child("↵ select")
+                                .child("esc dismiss"),
+                        )
+                        .child(format!("{} commands", commands.len())),
+                ),
+        ),
     )
 }
 

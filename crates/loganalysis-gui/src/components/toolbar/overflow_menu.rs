@@ -1,6 +1,7 @@
 use gpui::*;
 
 use super::render_kbd_badge;
+use crate::components::primitives::horizontal_divider;
 use crate::theme::Theme;
 use crate::workspace::LogAnalysisWorkspace;
 
@@ -110,13 +111,7 @@ pub fn render_overflow_menu(
                 cx,
             ))
             // Divider
-            .child(
-                div()
-                    .h(px(1.0))
-                    .w_full()
-                    .bg(theme.border_subtle)
-                    .my(px(2.0)),
-            )
+            .child(horizontal_divider(theme).my(px(2.0)))
             // Item 4: Dock Position: Bottom / Left / Right (Ctrl+Shift+L)
             .child(render_overflow_menu_item(
                 "menu-item-toggle-dock",

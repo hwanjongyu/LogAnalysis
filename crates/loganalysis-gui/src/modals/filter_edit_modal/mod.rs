@@ -4,6 +4,7 @@ mod pattern_field;
 use gpui::*;
 use loganalysis_core::{evaluate_contrast, parse_color_spec, ContrastLevel};
 
+use crate::components::primitives::{card_top_accent, modal_backdrop};
 use crate::theme::Theme;
 use crate::types::InputFocusTarget;
 use crate::workspace::LogAnalysisWorkspace;
@@ -154,27 +155,18 @@ pub fn render_filter_edit_modal(
     let preview_fg = parsed_fg.map(rgb).unwrap_or(theme.text_primary);
 
     Some(
-        div()
-            .id("modal-overlay-filter-edit")
-            .occlude()
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x000000aa))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .id("modal-card-filter-edit")
-                    .occlude()
-                    .w(px(520.0))
-                    .bg(theme.bg_panel)
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded_xl()
-                    .shadow_xl()
-                    .overflow_hidden()
-                    .child(div().h(px(1.0)).w_full().bg(theme.border_highlight))
+        modal_backdrop("modal-overlay-filter-edit", rgba(0x000000aa), None).child(
+            div()
+                .id("modal-card-filter-edit")
+                .occlude()
+                .w(px(520.0))
+                .bg(theme.bg_panel)
+                .border_1()
+                .border_color(theme.border)
+                .rounded_xl()
+                .shadow_xl()
+                .overflow_hidden()
+                .child(card_top_accent(theme))
                     .p(px(20.0))
                     .flex()
                     .flex_col()

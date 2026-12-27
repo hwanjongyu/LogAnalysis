@@ -1,6 +1,10 @@
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
+use crate::components::primitives::{
+    modal_action_button, modal_backdrop, modal_card, modal_close_button, modal_header,
+    ModalButtonVariant,
+};
 use crate::workspace::updater::{
     format_display_tag, format_published_date, validate_release_url, ReleaseInfo, UpdateCheckState,
     UpdateSettings,
@@ -158,16 +162,7 @@ pub fn render_update_modal(
     );
 
     Some(
-        div()
-            .id("modal-overlay-update")
-            .occlude()
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x00000088))
-            .flex()
-            .flex_col()
-            .items_center()
-            .pt(px(90.0))
+        modal_backdrop("modal-overlay-update", rgba(0x00000088), Some(px(90.0)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _window, cx| {
@@ -175,78 +170,46 @@ pub fn render_update_modal(
                 }),
             )
             .child(
-                div()
-                    .id("update-modal-card")
-                    .w(px(540.0))
-                    .bg(theme.bg_card)
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .shadow_xl()
-                    .overflow_hidden()
-                    .on_mouse_down(MouseButton::Left, |_, _window, cx| {
-                        cx.stop_propagation();
-                    })
+                modal_card("update-modal-card", 540.0, theme.bg_card, theme)
                     .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                         if event.keystroke.key == "escape" {
                             this.close_update_modal(cx);
                             cx.stop_propagation();
                         }
                     }))
-                    .child(div().h(px(1.0)).w_full().bg(theme.border_highlight))
                     // Header
-                    .child(
+                    .child(modal_header(
                         div()
-                            .h(px(44.0))
-                            .px(px(16.0))
-                            .bg(theme.bg_header)
-                            .border_b_1()
-                            .border_color(theme.border)
                             .flex()
                             .items_center()
-                            .justify_between()
+                            .gap_2p5()
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .child(
-                                        div()
-                                            .text_size(px(14.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(theme.text_primary)
-                                            .child("Software Update"),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(8.0))
-                                            .py(px(2.0))
-                                            .rounded_xs()
-                                            .bg(vm.pill_bg)
-                                            .border_1()
-                                            .border_color(vm.pill_border)
-                                            .text_size(px(10.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(vm.pill_fg)
-                                            .child(vm.pill_label),
-                                    ),
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme.text_primary)
+                                    .child("Software Update"),
                             )
                             .child(
                                 div()
-                                    .id("btn-close-update-modal")
-                                    .cursor_pointer()
-                                    .px_2()
-                                    .py_0p5()
+                                    .px(px(8.0))
+                                    .py(px(2.0))
                                     .rounded_xs()
-                                    .text_size(px(12.0))
-                                    .text_color(theme.text_muted)
-                                    .hover(|s| s.bg(theme.row_hover).text_color(theme.text_primary))
-                                    .on_click(cx.listener(|this, _, _window, cx| {
-                                        this.close_update_modal(cx);
-                                    }))
-                                    .child("✕"),
+                                    .bg(vm.pill_bg)
+                                    .border_1()
+                                    .border_color(vm.pill_border)
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(vm.pill_fg)
+                                    .child(vm.pill_label),
                             ),
-                    )
+                        modal_close_button("btn-close-update-modal", theme).on_click(cx.listener(
+                            |this, _, _window, cx| {
+                                this.close_update_modal(cx);
+                            },
+                        )),
+                        theme,
+                    ))
                     // Body
                     .child(
                         div()
@@ -527,24 +490,15 @@ pub fn render_update_modal(
                                         )
                                     })
                                     .child(
-                                        div()
-                                            .id("btn-update-modal-close")
-                                            .cursor_pointer()
-                                            .px(px(12.0))
-                                            .py(px(5.0))
-                                            .rounded_xs()
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .bg(theme.bg_card)
-                                            .text_size(px(12.0))
-                                            .text_color(theme.text_muted)
-                                            .hover(|s| {
-                                                s.bg(theme.row_hover).text_color(theme.text_primary)
-                                            })
-                                            .on_click(cx.listener(|this, _, _window, cx| {
-                                                this.close_update_modal(cx);
-                                            }))
-                                            .child("Close"),
+                                        modal_action_button(
+                                            "btn-update-modal-close",
+                                            "Close",
+                                            ModalButtonVariant::Secondary,
+                                            theme,
+                                        )
+                                        .on_click(cx.listener(|this, _, _window, cx| {
+                                            this.close_update_modal(cx);
+                                        })),
                                     ),
                             ),
                     ),

@@ -1,5 +1,6 @@
 use gpui::*;
 
+use crate::components::primitives::card_top_accent;
 use crate::components::tooltip::render_tooltip;
 use crate::theme::{rgba_to_rgb24, Theme};
 use crate::workspace::updater::{
@@ -108,7 +109,7 @@ pub fn render_update_toast(
             .on_mouse_down(MouseButton::Left, |_, _window, cx| {
                 cx.stop_propagation();
             })
-            .child(div().h(px(1.0)).w_full().bg(theme.border_highlight))
+            .child(card_top_accent(theme))
             .child(
                 div()
                     .px(px(12.0))
