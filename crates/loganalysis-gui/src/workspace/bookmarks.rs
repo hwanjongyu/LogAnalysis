@@ -211,7 +211,6 @@ impl LogAnalysisWorkspace {
             let bg_executor = cx.background_executor().clone();
             let mut async_cx = cx.clone();
             async move {
-                let dialog = crate::dialogs::resolve_dialog_for_display(dialog, &bg_executor).await;
                 let file = dialog.save_file().await;
                 if let Some(handle) = file {
                     let path = handle.path().to_path_buf();

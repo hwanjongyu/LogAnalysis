@@ -15,10 +15,11 @@
   - `All Files (*.*)` (`&["*"]`)
 - **Prohibition**: GPUI's built-in `cx.prompt_for_paths` does not support file extension filter dropdowns and must never be used alone for dialogs requiring extension filtering.
 
-### `[INV-01-B]` Modal Hierarchy & Linux X11 / Wayland Safety
-- In GPUI 0.2.2, `X11Window::window_handle()` was written upstream as `unimplemented!()`, causing an immediate panic/crash if called directly (and `WindowsWindow::display_handle()` likewise panicked on Windows).
-- Although GPUI 0.3.0 (`gpui_platform_linux 0.3.0` / `gpui_platform_windows 0.3.0`) implements `X11Window::window_handle()` (XCB) and `WindowsWindow::display_handle()` (`DisplayHandle::windows()`), `CustomX11WindowHandle`, `get_active_x11_window_id()`, and `SafeDialogParent` are **retained defensively** pending live X11 and Windows verification so `w.window_handle()` is never called directly on Linux X11.
-- Linux compositor detection (`is_wayland_display_active()` in `dialogs.rs`) distinguishes Wayland sessions (`WAYLAND_DISPLAY` non-empty and `ZED_HEADLESS` unset) from XWayland or forced-X11 launches, and `attach_dialog_x11_id` filters invalid `0` XIDs before attaching modal handles.
+### `[INV-01-B]` Modal Hierarchy & Direct Parent Attachment (GPUI `0.3.0`)
+- Under GPUI `0.3.0` (`gpui_platform_linux 0.3.0`, `gpui_platform_windows 0.3.0`, and macOS), native windows implement both `HasWindowHandle` and `HasDisplayHandle`, and `rfd 0.17.2` supports native modal parenting across Wayland (`xdg-foreign`), X11 (XID), Win32 (`HWND`), and AppKit.
+- `attach_dialog_parent` and `prepare_dialog_with_parent` (`dialogs.rs`) call `dialog.set_parent(w)` directly on all platforms with zero `unsafe` blocks, superseding the removed GPUI `0.2.2` workarounds (`CustomX11WindowHandle`, `SafeDialogParent`, `parse_x11_window_id`, `get_active_x11_window_id`, `attach_dialog_x11_id`, `resolve_dialog_for_display`, and `LOGANALYSIS_X11_WINDOW_ID`).
+- Command Palette <kbd>Enter</kbd> submission (`palette_input` `TextInputEvent::Submit` in `workspace/mod.rs`) resolves the active window handle (`cx.active_window().or_else(|| cx.windows().first().copied())`) via a detached foreground task and `AnyWindowHandle::update`, ensuring file dialogs invoked from the Command Palette always attach to the parent `LogAnalysis` window instead of falling back to `parent = None`.
+- Linux Wayland CSD detection (`is_wayland_session()`) lives in `components/titlebar.rs` for header/decoration control independently of file dialog parenting.
 - Dialogs must always open modally above the parent `LogAnalysis` window.
 
 ---
@@ -173,7 +174,7 @@ Before committing changes, the following quality gates must be satisfied:
 1. **Formatting**: `cargo fmt --all -- --check` (0 diffs).
 2. **Workspace Compilation**: `cargo check --workspace --all-targets` (0 warnings).
 3. **Strict Lints**: `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings).
-4. **Automated Test Suite**: `cargo test --workspace` (626/626 tests pass, 0 failed, 0 ignored).
+4. **Automated Test Suite**: `cargo test --workspace` (620/620 tests pass, 0 failed, 0 ignored).
 5. **Rustdoc Validation**: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` (0 warnings).
 6. **Supply Chain & Dependency Checks**: `cargo audit` and `cargo deny check`.
 7. **Dialog Specifications**: Verify `*.log`, `*.txt`, `*.json`, `*.html`, `*.*` filters are tested in `dialogs::tests`.

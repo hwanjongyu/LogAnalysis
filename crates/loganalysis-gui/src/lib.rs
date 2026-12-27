@@ -945,7 +945,7 @@ pub fn detect_initial_window_decorations() -> Option<WindowDecorations> {
 
     #[cfg(target_os = "linux")]
     {
-        if dialogs::is_wayland_session() {
+        if components::titlebar::is_wayland_session() {
             Some(WindowDecorations::Client)
         } else {
             None

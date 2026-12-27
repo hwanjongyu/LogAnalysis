@@ -35,6 +35,26 @@ pub fn check_csd_env_override() -> Option<bool> {
     }
 }
 
+/// Returns `true` when running inside a Linux Wayland session (`WAYLAND_DISPLAY` is non-empty
+/// or `XDG_SESSION_TYPE` equals `"wayland"` case-insensitively).
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+#[inline]
+pub(crate) fn is_wayland_session() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var_os("WAYLAND_DISPLAY")
+            .map(|v| !v.is_empty())
+            .unwrap_or(false)
+            || std::env::var("XDG_SESSION_TYPE")
+                .map(|v| v.eq_ignore_ascii_case("wayland"))
+                .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 /// Returns whether Client-Side Decorations (CSD) titlebar/window controls should be rendered.
 /// Automatically enabled when the compositor/OS does not provide server-side decorations (e.g. Wayland GNOME).
 pub fn should_render_csd(window: &Window) -> bool {
@@ -48,7 +68,7 @@ pub fn should_render_csd(window: &Window) -> bool {
     #[cfg(target_os = "linux")]
     {
         // Fail-safe defense-in-depth: If running under Wayland, ensure CSD titlebar is always rendered
-        crate::dialogs::is_wayland_session()
+        is_wayland_session()
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -133,4 +153,51 @@ pub fn render_window_controls(
                     .child(div().text_xs().font_weight(FontWeight::BOLD).child("✕")),
             ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    // Explicit import: `super::*` would pull in `gpui::test`, shadowing the std `#[test]` attribute.
+    use super::is_wayland_session;
+
+    static WAYLAND_ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn test_is_wayland_session_env_detection() {
+        struct WaylandRestoreGuard {
+            wayland_display: Option<std::ffi::OsString>,
+            xdg_session_type: Option<std::ffi::OsString>,
+        }
+        impl Drop for WaylandRestoreGuard {
+            fn drop(&mut self) {
+                match &self.wayland_display {
+                    Some(v) => std::env::set_var("WAYLAND_DISPLAY", v),
+                    None => std::env::remove_var("WAYLAND_DISPLAY"),
+                }
+                match &self.xdg_session_type {
+                    Some(v) => std::env::set_var("XDG_SESSION_TYPE", v),
+                    None => std::env::remove_var("XDG_SESSION_TYPE"),
+                }
+            }
+        }
+
+        let _lock = WAYLAND_ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _restore = WaylandRestoreGuard {
+            wayland_display: std::env::var_os("WAYLAND_DISPLAY"),
+            xdg_session_type: std::env::var_os("XDG_SESSION_TYPE"),
+        };
+
+        std::env::remove_var("WAYLAND_DISPLAY");
+        std::env::set_var("XDG_SESSION_TYPE", "x11");
+        assert!(!is_wayland_session());
+
+        std::env::set_var("WAYLAND_DISPLAY", "wayland-0");
+        assert_eq!(is_wayland_session(), cfg!(target_os = "linux"));
+
+        std::env::remove_var("WAYLAND_DISPLAY");
+        std::env::set_var("XDG_SESSION_TYPE", "wayland");
+        assert_eq!(is_wayland_session(), cfg!(target_os = "linux"));
+    }
 }

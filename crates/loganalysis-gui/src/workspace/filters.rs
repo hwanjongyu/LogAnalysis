@@ -725,10 +725,8 @@ impl LogAnalysisWorkspace {
         );
 
         cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let bg_executor = cx.background_executor().clone();
             let mut async_cx = cx.clone();
             async move {
-                let dialog = crate::dialogs::resolve_dialog_for_display(dialog, &bg_executor).await;
                 let Some(handle) = dialog.save_file().await else {
                     return;
                 };
@@ -826,10 +824,8 @@ impl LogAnalysisWorkspace {
         );
 
         cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let bg_executor = cx.background_executor().clone();
             let mut async_cx = cx.clone();
             async move {
-                let dialog = crate::dialogs::resolve_dialog_for_display(dialog, &bg_executor).await;
                 let file = dialog.pick_file().await;
 
                 if let Some(handle) = file {

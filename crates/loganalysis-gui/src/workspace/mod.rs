@@ -282,7 +282,22 @@ impl LogAnalysisWorkspace {
             &palette_input,
             |this, _input, event: &TextInputEvent, cx| match event {
                 TextInputEvent::Submit => {
-                    this.submit_command_palette(None, cx);
+                    if let Some(window_handle) =
+                        cx.active_window().or_else(|| cx.windows().first().copied())
+                    {
+                        cx.spawn(async move |weak_this, async_cx| {
+                            let _ = window_handle.update(async_cx, |_, window, app| {
+                                let _ = weak_this.update(app, |this, cx| {
+                                    if this.command_palette.is_open {
+                                        this.submit_command_palette(Some(window), cx);
+                                    }
+                                });
+                            });
+                        })
+                        .detach();
+                    } else {
+                        this.submit_command_palette(None, cx);
+                    }
                 }
                 TextInputEvent::Cancel => {
                     this.close_command_palette(cx);
@@ -479,11 +494,8 @@ impl LogAnalysisWorkspace {
         let dialog = crate::dialogs::prepare_dialog_with_parent(base_dialog, parent);
 
         cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let bg_executor = cx.background_executor().clone();
             let mut async_cx = cx.clone();
             async move {
-                let dialog = crate::dialogs::resolve_dialog_for_display(dialog, &bg_executor).await;
-
                 let file = dialog.pick_file().await;
                 if let Some(handle) = file {
                     let path = handle.path().to_path_buf();

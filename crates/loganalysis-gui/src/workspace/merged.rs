@@ -13,10 +13,8 @@ impl LogAnalysisWorkspace {
         );
 
         cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let bg_executor = cx.background_executor().clone();
             let mut async_cx = cx.clone();
             async move {
-                let dialog = crate::dialogs::resolve_dialog_for_display(dialog, &bg_executor).await;
                 let files = dialog.pick_files().await;
                 if let Some(handles) = files {
                     if !handles.is_empty() {

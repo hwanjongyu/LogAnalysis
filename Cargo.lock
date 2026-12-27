@@ -2851,7 +2851,6 @@ dependencies = [
  "gpui_platform",
  "loganalysis-core",
  "open",
- "raw-window-handle",
  "rfd",
  "rustls",
  "rustls-native-certs",
