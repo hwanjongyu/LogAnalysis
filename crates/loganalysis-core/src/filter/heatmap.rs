@@ -1,3 +1,6 @@
+use std::sync::OnceLock;
+
+use aho_corasick::{AhoCorasick, AhoCorasickKind};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -178,11 +181,8 @@ pub fn detect_line_severity(raw_line: Option<&[u8]>, style: &ResolvedStyle) -> L
 
     // 2. High-speed raw byte heuristics (Android logcat & standard logs)
     if let Some(bytes) = raw_line {
-        if has_error_keyword(bytes) {
-            return LineSeverity::Error;
-        }
-        if has_warn_keyword(bytes) {
-            return LineSeverity::Warning;
+        if let Some(severity) = detect_keyword_severity(bytes) {
+            return severity;
         }
     }
 
@@ -236,26 +236,49 @@ fn is_warn_color(hex: u32) -> bool {
     v > 0.0 && s >= 0.42 && h > 18.0 && h <= 62.0
 }
 
-#[inline]
-fn has_error_keyword(bytes: &[u8]) -> bool {
-    let prefix = &bytes[..bytes.len().min(35)];
-    memchr::memmem::find(prefix, b" E ").is_some()
-        || memchr::memmem::find(prefix, b" F ").is_some()
-        || memchr::memmem::find(prefix, b"E/").is_some()
-        || memchr::memmem::find(prefix, b"F/").is_some()
-        || memchr::memmem::find(bytes, b"ERROR").is_some()
-        || memchr::memmem::find(bytes, b"FATAL").is_some()
-        || memchr::memmem::find(bytes, b"Exception").is_some()
-        || memchr::memmem::find(bytes, b"CRITICAL").is_some()
+const PREFIX_ERROR_PATTERN_COUNT: usize = 4;
+const BODY_ERROR_PATTERN_COUNT: usize = 4;
+
+fn prefix_severity_automaton() -> &'static AhoCorasick {
+    static AUTOMATON: OnceLock<AhoCorasick> = OnceLock::new();
+    AUTOMATON.get_or_init(|| {
+        AhoCorasick::builder()
+            .kind(Some(AhoCorasickKind::DFA))
+            .build([" E ", " F ", "E/", "F/", " W ", "W/"])
+            .expect("static prefix severity automaton must compile")
+    })
+}
+
+fn body_severity_automaton() -> &'static AhoCorasick {
+    static AUTOMATON: OnceLock<AhoCorasick> = OnceLock::new();
+    AUTOMATON.get_or_init(|| {
+        AhoCorasick::builder()
+            .kind(Some(AhoCorasickKind::DFA))
+            .build(["ERROR", "FATAL", "Exception", "CRITICAL", "WARN"])
+            .expect("static body severity automaton must compile")
+    })
 }
 
 #[inline]
-fn has_warn_keyword(bytes: &[u8]) -> bool {
+fn detect_keyword_severity(bytes: &[u8]) -> Option<LineSeverity> {
     let prefix = &bytes[..bytes.len().min(35)];
-    memchr::memmem::find(prefix, b" W ").is_some()
-        || memchr::memmem::find(prefix, b"W/").is_some()
-        || memchr::memmem::find(bytes, b"WARN").is_some()
-        || memchr::memmem::find(bytes, b"WARNING").is_some()
+    let mut has_warn = false;
+
+    for mat in prefix_severity_automaton().find_overlapping_iter(prefix) {
+        if mat.pattern().as_usize() < PREFIX_ERROR_PATTERN_COUNT {
+            return Some(LineSeverity::Error);
+        }
+        has_warn = true;
+    }
+
+    for mat in body_severity_automaton().find_overlapping_iter(bytes) {
+        if mat.pattern().as_usize() < BODY_ERROR_PATTERN_COUNT {
+            return Some(LineSeverity::Error);
+        }
+        has_warn = true;
+    }
+
+    has_warn.then_some(LineSeverity::Warning)
 }
 
 #[cfg(test)]
@@ -742,5 +765,182 @@ mod tests {
         };
 
         assert_eq!(parallel_res, expected);
+    }
+
+    fn reference_detect_line_severity(
+        raw_line: Option<&[u8]>,
+        style: &ResolvedStyle,
+    ) -> LineSeverity {
+        if style.bg_hex.is_some_and(is_error_color) || style.fg_hex.is_some_and(is_error_color) {
+            return LineSeverity::Error;
+        }
+        if style.bg_hex.is_some_and(is_warn_color) || style.fg_hex.is_some_and(is_warn_color) {
+            return LineSeverity::Warning;
+        }
+        if let Some(bytes) = raw_line {
+            let prefix = &bytes[..bytes.len().min(35)];
+            let has_err = memchr::memmem::find(prefix, b" E ").is_some()
+                || memchr::memmem::find(prefix, b" F ").is_some()
+                || memchr::memmem::find(prefix, b"E/").is_some()
+                || memchr::memmem::find(prefix, b"F/").is_some()
+                || memchr::memmem::find(bytes, b"ERROR").is_some()
+                || memchr::memmem::find(bytes, b"FATAL").is_some()
+                || memchr::memmem::find(bytes, b"Exception").is_some()
+                || memchr::memmem::find(bytes, b"CRITICAL").is_some();
+            if has_err {
+                return LineSeverity::Error;
+            }
+            let has_warn = memchr::memmem::find(prefix, b" W ").is_some()
+                || memchr::memmem::find(prefix, b"W/").is_some()
+                || memchr::memmem::find(bytes, b"WARN").is_some()
+                || memchr::memmem::find(bytes, b"WARNING").is_some();
+            if has_warn {
+                return LineSeverity::Warning;
+            }
+        }
+        if style.is_matched
+            || style.bg_hex.is_some()
+            || (style.fg_hex.is_some() && style.fg_hex != Some(0x808080))
+        {
+            return LineSeverity::RuleMatch;
+        }
+        LineSeverity::Normal
+    }
+
+    #[test]
+    fn test_detect_line_severity_simd_matches_reference() {
+        let prefix_32 = "x".repeat(32);
+        let prefix_33 = "x".repeat(33);
+        let prefix_34 = "x".repeat(34);
+        let prefix_40 = "x".repeat(40);
+        let owned_lines = [
+            format!("{prefix_32} E tag"),
+            format!("{prefix_33} E tag"),
+            format!("{prefix_32} F tag"),
+            format!("{prefix_33} F tag"),
+            format!("{prefix_33}E/Tag"),
+            format!("{prefix_34}E/Tag"),
+            format!("{prefix_33}F/Tag"),
+            format!("{prefix_34}F/Tag"),
+            format!("{prefix_32} W tag"),
+            format!("{prefix_33} W tag"),
+            format!("{prefix_33}W/Tag"),
+            format!("{prefix_34}W/Tag"),
+            format!("{prefix_40} E F W E/ F/ W/ plain message"),
+            format!("{prefix_40} ERROR happened"),
+            format!("{prefix_40} FATAL crash"),
+            format!("{prefix_40} NullPointerException"),
+            format!("{prefix_40} CRITICAL fault"),
+            format!("{prefix_40} WARN slow"),
+            format!("{prefix_40} WARNING slow"),
+            format!("{prefix_40} WARNException"),
+            format!("{prefix_40} WARN followed by FATAL"),
+            format!("{prefix_40} ERROR followed by WARN"),
+        ];
+
+        let static_lines: &[Option<&[u8]>] = &[
+            None,
+            Some(b""),
+            Some(b"01-01 10:00:00.000 100 200 I Tag: normal info line"),
+            Some(b"01-01 10:00:00.000 100 200 W Tag: ERROR in body overrides prefix warn"),
+            Some(b"01-01 10:00:00.000 100 200 W Tag: FATAL in body overrides prefix warn"),
+            Some(b"01-01 10:00:00.000 100 200 W Tag: Exception in body overrides prefix warn"),
+            Some(b"01-01 10:00:00.000 100 200 W Tag: CRITICAL in body overrides prefix warn"),
+            Some(b"01-01 10:00:00.000 100 200 E Tag: WARN in body still stays error"),
+            Some(b"01-01 10:00:00.000 100 200 F Tag: WARNING in body still stays error"),
+            Some(b" W E "),
+            Some(b" E W "),
+            Some(b" F W "),
+            Some(b" W F "),
+            Some(b"W/E/"),
+            Some(b"E/W/"),
+            Some(b"WARNException"),
+            Some(b"WARNERROR"),
+            Some(b"WARNFATAL"),
+            Some(b"WARNCRITICAL"),
+            Some(b"WARNING"),
+            Some(b"WARN"),
+            Some(b"E/ActivityManager: start"),
+            Some(b"F/DEBUG: crash"),
+            Some(b"W/System: low memory"),
+            Some(b"prefix W/ then E/ later"),
+            Some(b"prefix W/ then F/ later"),
+            Some(b"prefix W then ERROR later"),
+            Some(b"plain text with lowercase error warn exception fatal critical"),
+        ];
+
+        let styles = [
+            ResolvedStyle::default(),
+            ResolvedStyle {
+                bg_hex: Some(0xef4444),
+                fg_hex: None,
+                is_matched: true,
+            },
+            ResolvedStyle {
+                bg_hex: Some(0xffaa00),
+                fg_hex: None,
+                is_matched: true,
+            },
+            ResolvedStyle {
+                bg_hex: None,
+                fg_hex: Some(0x3b82f6),
+                is_matched: true,
+            },
+            ResolvedStyle {
+                bg_hex: None,
+                fg_hex: Some(0x808080),
+                is_matched: true,
+            },
+            ResolvedStyle {
+                bg_hex: None,
+                fg_hex: Some(0x808080),
+                is_matched: false,
+            },
+        ];
+
+        for style in &styles {
+            for &raw in static_lines {
+                assert_eq!(
+                    detect_line_severity(raw, style),
+                    reference_detect_line_severity(raw, style),
+                    "mismatch for raw={raw:?} style={style:?}"
+                );
+            }
+            for line in &owned_lines {
+                let raw = Some(line.as_bytes());
+                assert_eq!(
+                    detect_line_severity(raw, style),
+                    reference_detect_line_severity(raw, style),
+                    "mismatch for line={line:?} style={style:?}"
+                );
+            }
+        }
+
+        // Explicit priority spot-checks for overlapping tokens & warn+error combos
+        let normal = ResolvedStyle::default();
+        assert_eq!(
+            detect_line_severity(Some(b" W E "), &normal),
+            LineSeverity::Error
+        );
+        assert_eq!(
+            detect_line_severity(Some(b" E W "), &normal),
+            LineSeverity::Error
+        );
+        assert_eq!(
+            detect_line_severity(Some(b" F W "), &normal),
+            LineSeverity::Error
+        );
+        assert_eq!(
+            detect_line_severity(Some(b"WARNException"), &normal),
+            LineSeverity::Error
+        );
+        assert_eq!(
+            detect_line_severity(Some(b" W/ tag: CRITICAL failure"), &normal),
+            LineSeverity::Error
+        );
+        assert_eq!(
+            detect_line_severity(Some(b"01-01 10:00:00.000 1 1 W Tag: WARNING"), &normal),
+            LineSeverity::Warning
+        );
     }
 }

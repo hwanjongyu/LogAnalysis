@@ -17,10 +17,12 @@ const FLAG_SEVERITY_WARN: u8 = 1 << 2;
 
 #[derive(Clone, Copy)]
 struct CachedTimelineRow {
-    vis_idx: usize,
     raw_micros: i64,
+    chunk_offset: u32,
     flags: u8,
 }
+
+const _: () = assert!(std::mem::size_of::<CachedTimelineRow>() == 16);
 
 struct ChunkSummary {
     rows: Vec<CachedTimelineRow>,
@@ -60,6 +62,7 @@ fn scan_timeline_chunk(
     chunk: &[usize],
     styles: &[ResolvedStyle],
 ) -> ChunkSummary {
+    debug_assert!(chunk.len() <= u32::MAX as usize);
     let mut summary = ChunkSummary::new(chunk.len());
     for (offset, &src_idx) in chunk.iter().enumerate() {
         let Some(raw_micros) = source.get_timestamp_micros(src_idx) else {
@@ -112,8 +115,8 @@ fn scan_timeline_chunk(
         }
 
         summary.rows.push(CachedTimelineRow {
-            vis_idx,
             raw_micros,
+            chunk_offset: offset as u32,
             flags,
         });
     }
@@ -123,6 +126,7 @@ fn scan_timeline_chunk(
 #[inline]
 fn bin_cached_rows(
     rows: &[CachedTimelineRow],
+    chunk_base: usize,
     first_month_day_ts: Option<i64>,
     min_micros: i64,
     actual_buckets: usize,
@@ -152,7 +156,7 @@ fn bin_cached_rows(
         stamped += 1;
 
         if bucket.start_visible_row.is_none() {
-            bucket.start_visible_row = Some(row.vis_idx);
+            bucket.start_visible_row = Some(chunk_base + (row.chunk_offset as usize));
         }
 
         if (row.flags & FLAG_SEVERITY_ERROR) != 0 {
@@ -303,10 +307,12 @@ impl EpsTimelineData {
         let total_stamped_lines = if total_visible >= TIMELINE_PARALLEL_THRESHOLD {
             let (merged_buckets, stamped_total) = summaries
                 .into_par_iter()
-                .map(|summary| {
+                .enumerate()
+                .map(|(chunk_idx, summary)| {
                     let mut local = vec![EpsTimelineBucket::default(); actual_buckets];
                     let count = bin_cached_rows(
                         &summary.rows,
+                        chunk_idx * TIMELINE_CHUNK_SIZE,
                         first_month_day_ts,
                         min_micros,
                         actual_buckets,
@@ -343,6 +349,7 @@ impl EpsTimelineData {
         } else {
             bin_cached_rows(
                 &summaries[0].rows,
+                0,
                 first_month_day_ts,
                 min_micros,
                 actual_buckets,

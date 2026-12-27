@@ -50,7 +50,7 @@ impl LogAnalysisWorkspace {
         };
 
         let line_num = src_idx + 1;
-        let added = self.bookmarks.toggle(src_idx, line_text, severity);
+        let added = self.bookmarks.toggle_bookmark(src_idx, line_text, severity);
         if added {
             self.status_text = format!("🔖 Added bookmark on line {line_num}").into();
         } else {

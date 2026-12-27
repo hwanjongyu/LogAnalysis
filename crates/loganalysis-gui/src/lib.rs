@@ -1053,12 +1053,14 @@ pub fn run_app() {
             }
             entity
         });
-        cx.spawn(async move |_| {
+        cx.spawn(async move |async_cx| {
             if let Err(e) = open_window_task.await {
                 logging::log_event(
                     "ERROR",
                     &format!("Failed to open LogAnalysis window: {:?}", e),
                 );
+                logging::flush_logs();
+                async_cx.update(|cx| cx.quit());
             }
         })
         .detach();

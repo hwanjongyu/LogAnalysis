@@ -3,7 +3,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.80+-orange.svg)](https://www.rust-lang.org/)
 [![UI: GPUI](https://img.shields.io/badge/UI-GPUI%20(Zed)-blueviolet.svg)](https://gpui.rs/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests: Passing](https://img.shields.io/badge/Tests-605%2F605%20Passing-brightgreen.svg)](#running-tests)
+[![Tests: Passing](https://img.shields.io/badge/Tests-626%2F626%20Passing-brightgreen.svg)](#running-tests)
 
 **LogAnalysis** is a surgical, ultra-fast desktop log analysis and real-time Android `adb logcat` exploration tool. Inspired by the classic [TextAnalysisTool](https://textanalysistool.github.io/) and evolved from [loganalysis_gui](https://github.com/hwanjongyu/loganalysis_gui), it is re-engineered from the ground up in **pure Rust** using Zed Industries' GPU-accelerated **GPUI** framework.
 
@@ -141,7 +141,7 @@ loganalysis [OPTIONS] [--] [FILE...]
 
 ### Running Tests
 
-Run the full deterministic workspace unit, integration, seeded `SplitMix64` property (`property_fuzz_tests.rs`, `updater::model::tests`), and local mock-HTTP updater (`updater::client::tests`) test suites across `loganalysis-core` (`290` tests) and `loganalysis-gui` (`315` tests; `605/605` total passing):
+Run the full deterministic workspace unit, integration, seeded `SplitMix64` property (`property_fuzz_tests.rs`, `updater::model::tests`), and local mock-HTTP updater (`updater::client::tests`) test suites across `loganalysis-core` (`303` tests) and `loganalysis-gui` (`323` tests; `626/626` total passing):
 
 ```bash
 cargo test --workspace
