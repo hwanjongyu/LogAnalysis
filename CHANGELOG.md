@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.2.9] - 2026-12-26
+
+### Added
+- **Zero-Dependency 500k-Line Release Benchmarks (`fa27a3a`)**: Added a zero-dependency benchmark harness (`crates/loganalysis-core/benches/core_benchmarks.rs`) targeting 500k-line core workloads.
+- **Track A Stateful Property Test Suites (`02358a9`)**: Added deterministic `SplitMix64` stateful property tests (`crates/loganalysis-core/tests/state_machine_property_tests.rs` and `crates/loganalysis-gui/tests/state_machine_property_tests.rs`), documenting 24 implicit invariants (`IMP-01..IMP-24`) with deterministic `>64` matcher fallback and exhaustive `1,024`-state `EscapeContext` verification.
+
+### Changed
+- **GPUI `0.2.2` → `0.3.0` Migration (`40aad81`)**: Upgraded to `gpui 0.3.0` + `gpui_platform 0.3.0` (`font-kit`, `wayland`, `x11`), retired 6 of 11 `RUSTSEC` ignores (`deny.toml` ↔ `.cargo/audit.toml` 1:1 synced on 5 IDs), and eliminated the `proc-macro-error2` future-incompat notice.
+- **Core Filtering, Timeline & Heatmap Performance (`fa27a3a`, `ee9cfba`)**: Consolidated severity scanning into overlap-safe `AhoCorasickKind::DFA` (`heatmap_compute_500k` `36.93 ms`, `eps_timeline_compute_500k` `43.69 ms` — 6.05× faster than baseline), shrunk `CachedTimelineRow` from 24B to 16B, and optimized `execute_filtering`.
+- **Native File Dialog Direct-Parent Refactor (`cf7bd99`, `5b33c71`)**: Removed obsolete GPUI `0.2.2` X11/Wayland dialog workarounds, both `unsafe` blocks in `dialogs.rs`, `resolve_dialog_for_display` across 6 callers, and unused `raw-window-handle` direct dependency; moved `is_wayland_session()` to `components::titlebar` with a pure `is_wayland_session_from_env` helper.
+- **GUI Modularization & Deduplication (`2bbdfe2`, `9f45697`, `3191966`, `b2b4714`, `e03688b`, `ef22058`, `0e889b0`, `58c1b2d`)**: Removed all 6 `#[allow(clippy::too_many_arguments)]` suppressions; split `log_view/{row,scrollbar}.rs`, `workspace/keyboard.rs`, `components/toolbar/`, and `modals/filter_edit_modal/`; extracted `components/primitives.rs` across 8 modal/chrome files; deduplicated overflow menu items, modal flags, and live log highlight theme helpers.
+- **CI & Documentation Sync (`1a8e1a6`, `f7f0e42`, `5b33c71`)**: Added `workflow_dispatch` and `concurrency` (`cancel-in-progress: true`), switched macOS CI/release runners to `macos-latest`, restricted `cargo doc` to Linux, and aligned `README.md` (`FANCY_REGEX_BACKTRACK_LIMIT` & `620/620` tests) and `docs/INVARIANTS.md`.
+
+### Fixed
+- **Security Advisories & Yanked Crates (`50f6589`)**: Patched `serde_json` (`1.0.154` → `1.0.157`, resolving `RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, `RUSTSEC-2026-0659`) and updated yanked `serde` / `serde_core` / `serde_derive` (`1.0.229` → `1.0.230`) and `pin-project-lite` (`0.2.17` → `0.2.19`).
+- **Dialog Behind-Window Fixes (`cf7bd99`)**: Attached native GPUI `Window` directly as dialog parent (`dialog.set_parent(w)`) and resolved the active window asynchronously via `AnyWindowHandle::update` on Command Palette `TextInputEvent::Submit`.
+- **Edge-Case & Lifecycle Fixes (`02358a9`, `ee9cfba`)**: Fixed `FilterController::move_rule_down_in_active_tab(usize::MAX)` overflow, `BookmarkController::toggle_bookmark` clamp on removal, routed F2 bookmark toggle through `BookmarkController::toggle_bookmark`, and flushed logs + quit cleanly on startup `open_window` failure.
+
+---
+
 ## [0.2.8] - 2026-12-06
 
 ### Added

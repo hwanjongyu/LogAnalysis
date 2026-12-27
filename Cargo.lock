@@ -2822,7 +2822,7 @@ dependencies = [
 
 [[package]]
 name = "loganalysis-core"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "aho-corasick",
  "crossbeam-channel",
@@ -2844,7 +2844,7 @@ dependencies = [
 
 [[package]]
 name = "loganalysis-gui"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "crossbeam-channel",
  "gpui",
