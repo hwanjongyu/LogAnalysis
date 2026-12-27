@@ -13,6 +13,9 @@
 - **Open / Save Filter Profile Dialog (`prompt_load_filters`, `prompt_save_filters`)**:
   - `JSON Profile (*.json)` (`&["json"]`)
   - `All Files (*.*)` (`&["*"]`)
+- **Export HTML Report Dialog (`prompt_export_html_report`)**:
+  - `HTML Report (*.html)` (`&["html"]`)
+  - `All Files (*.*)` (`&["*"]`)
 - **Prohibition**: GPUI's built-in `cx.prompt_for_paths` does not support file extension filter dropdowns and must never be used alone for dialogs requiring extension filtering.
 
 ### `[INV-01-B]` Modal Hierarchy & Direct Parent Attachment (GPUI `0.3.0`)

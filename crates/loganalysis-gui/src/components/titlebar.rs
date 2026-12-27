@@ -35,19 +35,28 @@ pub fn check_csd_env_override() -> Option<bool> {
     }
 }
 
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn is_wayland_session_from_env<F>(get_env: F) -> bool
+where
+    F: Fn(&str) -> Option<std::ffi::OsString>,
+{
+    get_env("WAYLAND_DISPLAY")
+        .map(|v| !v.is_empty())
+        .unwrap_or(false)
+        || get_env("XDG_SESSION_TYPE")
+            .and_then(|v| v.into_string().ok())
+            .map(|v| v.eq_ignore_ascii_case("wayland"))
+            .unwrap_or(false)
+}
+
 /// Returns `true` when running inside a Linux Wayland session (`WAYLAND_DISPLAY` is non-empty
 /// or `XDG_SESSION_TYPE` equals `"wayland"` case-insensitively).
-#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[inline]
 pub(crate) fn is_wayland_session() -> bool {
     #[cfg(target_os = "linux")]
     {
-        std::env::var_os("WAYLAND_DISPLAY")
-            .map(|v| !v.is_empty())
-            .unwrap_or(false)
-            || std::env::var("XDG_SESSION_TYPE")
-                .map(|v| v.eq_ignore_ascii_case("wayland"))
-                .unwrap_or(false)
+        is_wayland_session_from_env(|key| std::env::var_os(key))
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -158,46 +167,37 @@ pub fn render_window_controls(
 #[cfg(test)]
 mod tests {
     // Explicit import: `super::*` would pull in `gpui::test`, shadowing the std `#[test]` attribute.
-    use super::is_wayland_session;
-
-    static WAYLAND_ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use super::is_wayland_session_from_env;
+    use std::ffi::OsString;
 
     #[test]
     fn test_is_wayland_session_env_detection() {
-        struct WaylandRestoreGuard {
-            wayland_display: Option<std::ffi::OsString>,
-            xdg_session_type: Option<std::ffi::OsString>,
-        }
-        impl Drop for WaylandRestoreGuard {
-            fn drop(&mut self) {
-                match &self.wayland_display {
-                    Some(v) => std::env::set_var("WAYLAND_DISPLAY", v),
-                    None => std::env::remove_var("WAYLAND_DISPLAY"),
-                }
-                match &self.xdg_session_type {
-                    Some(v) => std::env::set_var("XDG_SESSION_TYPE", v),
-                    None => std::env::remove_var("XDG_SESSION_TYPE"),
-                }
+        let env_of = |wayland_display: Option<&'static str>,
+                      xdg_session_type: Option<&'static str>| {
+            move |key: &str| match key {
+                "WAYLAND_DISPLAY" => wayland_display.map(OsString::from),
+                "XDG_SESSION_TYPE" => xdg_session_type.map(OsString::from),
+                _ => None,
             }
-        }
-
-        let _lock = WAYLAND_ENV_MUTEX
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _restore = WaylandRestoreGuard {
-            wayland_display: std::env::var_os("WAYLAND_DISPLAY"),
-            xdg_session_type: std::env::var_os("XDG_SESSION_TYPE"),
         };
 
-        std::env::remove_var("WAYLAND_DISPLAY");
-        std::env::set_var("XDG_SESSION_TYPE", "x11");
-        assert!(!is_wayland_session());
+        // 1. Unset WAYLAND_DISPLAY + XDG_SESSION_TYPE="x11" => false
+        assert!(!is_wayland_session_from_env(env_of(None, Some("x11"))));
 
-        std::env::set_var("WAYLAND_DISPLAY", "wayland-0");
-        assert_eq!(is_wayland_session(), cfg!(target_os = "linux"));
+        // 2. Empty WAYLAND_DISPLAY="" + XDG_SESSION_TYPE="x11" => false
+        assert!(!is_wayland_session_from_env(env_of(Some(""), Some("x11"))));
 
-        std::env::remove_var("WAYLAND_DISPLAY");
-        std::env::set_var("XDG_SESSION_TYPE", "wayland");
-        assert_eq!(is_wayland_session(), cfg!(target_os = "linux"));
+        // 3. WAYLAND_DISPLAY="wayland-0" + unset/x11 XDG_SESSION_TYPE => true
+        assert!(is_wayland_session_from_env(env_of(Some("wayland-0"), None)));
+        assert!(is_wayland_session_from_env(env_of(
+            Some("wayland-0"),
+            Some("x11")
+        )));
+
+        // 4. Unset WAYLAND_DISPLAY + XDG_SESSION_TYPE="wayland" => true
+        assert!(is_wayland_session_from_env(env_of(None, Some("wayland"))));
+
+        // 5. Unset WAYLAND_DISPLAY + mixed-case XDG_SESSION_TYPE="Wayland" => true
+        assert!(is_wayland_session_from_env(env_of(None, Some("Wayland"))));
     }
 }

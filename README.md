@@ -85,7 +85,7 @@ loganalysis/
             ├── lib.rs                    # App startup, CLI dispatch, global keybindings
             ├── actions.rs                # Registered GPUI actions
             ├── cli.rs                    # CLI argument & flag parser
-            ├── dialogs.rs                # Cross-platform OS file dialogs & X11/Win32 guards
+            ├── dialogs.rs                # Cross-platform OS file dialogs & native modal parent helpers
             ├── logging.rs                # Buffered file logging & crash report handler (+ logging_tests.rs)
             ├── selection.rs              # Visible/source row selection model
             ├── theme.rs                  # Light & Dark elevation themes + tag/severity colors
