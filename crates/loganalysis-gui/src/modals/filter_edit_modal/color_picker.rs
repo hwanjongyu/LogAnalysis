@@ -274,10 +274,12 @@ fn render_color_section_header(
                                 this.filters.edit_modal.suggestion_index = None;
                                 if is_bg {
                                     this.input_focus = InputFocusTarget::ModalBgHex;
-                                    window.focus(&this.modal_bg_hex_input.read(cx).focus_handle);
+                                    let fh = this.modal_bg_hex_input.read(cx).focus_handle.clone();
+                                    window.focus(&fh, cx);
                                 } else {
                                     this.input_focus = InputFocusTarget::ModalFgHex;
-                                    window.focus(&this.modal_fg_hex_input.read(cx).focus_handle);
+                                    let fh = this.modal_fg_hex_input.read(cx).focus_handle.clone();
+                                    window.focus(&fh, cx);
                                 }
                                 cx.stop_propagation();
                                 cx.notify();
@@ -324,17 +326,23 @@ fn render_color_section_header(
                                                 "None".to_string();
                                             this.sync_modal_bg_hex_input(cx);
                                             this.input_focus = InputFocusTarget::ModalBgHex;
-                                            window.focus(
-                                                &this.modal_bg_hex_input.read(cx).focus_handle,
-                                            );
+                                            let fh = this
+                                                .modal_bg_hex_input
+                                                .read(cx)
+                                                .focus_handle
+                                                .clone();
+                                            window.focus(&fh, cx);
                                         } else {
                                             this.filters.edit_modal.fg_color_name =
                                                 "Default".to_string();
                                             this.sync_modal_fg_hex_input(cx);
                                             this.input_focus = InputFocusTarget::ModalFgHex;
-                                            window.focus(
-                                                &this.modal_fg_hex_input.read(cx).focus_handle,
-                                            );
+                                            let fh = this
+                                                .modal_fg_hex_input
+                                                .read(cx)
+                                                .focus_handle
+                                                .clone();
+                                            window.focus(&fh, cx);
                                         }
                                         cx.stop_propagation();
                                         cx.notify();
@@ -428,9 +436,12 @@ pub(super) fn render_bg_color_section(
                                                 name.to_string();
                                             this.sync_modal_bg_hex_input(cx);
                                             this.input_focus = InputFocusTarget::ModalPattern;
-                                            window.focus(
-                                                &this.modal_pattern_input.read(cx).focus_handle,
-                                            );
+                                            let fh = this
+                                                .modal_pattern_input
+                                                .read(cx)
+                                                .focus_handle
+                                                .clone();
+                                            window.focus(&fh, cx);
                                             cx.stop_propagation();
                                             cx.notify();
                                         }))
@@ -545,9 +556,12 @@ pub(super) fn render_fg_color_section(
                                                 name.to_string();
                                             this.sync_modal_fg_hex_input(cx);
                                             this.input_focus = InputFocusTarget::ModalPattern;
-                                            window.focus(
-                                                &this.modal_pattern_input.read(cx).focus_handle,
-                                            );
+                                            let fh = this
+                                                .modal_pattern_input
+                                                .read(cx)
+                                                .focus_handle
+                                                .clone();
+                                            window.focus(&fh, cx);
                                             cx.stop_propagation();
                                             cx.notify();
                                         }))

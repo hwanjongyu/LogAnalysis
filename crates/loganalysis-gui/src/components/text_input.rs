@@ -3,7 +3,7 @@ use gpui::{
     Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
+    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
 };
 use std::ops::{Deref, DerefMut, Range};
 use unicode_segmentation::UnicodeSegmentation;
@@ -598,7 +598,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.is_selecting = true;
         let index = self.index_for_mouse_position(event.position);
         self.state
@@ -800,14 +800,6 @@ impl PrepaintState {
     }
 }
 
-impl IntoElement for TextElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for TextElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
@@ -994,7 +986,14 @@ impl Element for TextElement {
             return;
         };
         let origin = point(bounds.origin.x - scroll, bounds.origin.y);
-        let _ = line.paint(origin, window.line_height(), window, cx);
+        let _ = line.paint(
+            origin,
+            window.line_height(),
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
 
         if focus_handle.is_focused(window) {
             if let Some(cursor) = cursor {

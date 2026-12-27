@@ -211,31 +211,37 @@ impl Render for LogAnalysisWorkspace {
         if self.filters.edit_modal.is_open {
             match self.input_focus {
                 InputFocusTarget::ModalPattern if !modal_pattern_focused => {
-                    window.focus(&self.modal_pattern_input.read(cx).focus_handle);
+                    let fh = self.modal_pattern_input.read(cx).focus_handle.clone();
+                    window.focus(&fh, cx);
                 }
                 InputFocusTarget::ModalBgHex if !modal_bg_hex_focused => {
-                    window.focus(&self.modal_bg_hex_input.read(cx).focus_handle);
+                    let fh = self.modal_bg_hex_input.read(cx).focus_handle.clone();
+                    window.focus(&fh, cx);
                 }
                 InputFocusTarget::ModalFgHex if !modal_fg_hex_focused => {
-                    window.focus(&self.modal_fg_hex_input.read(cx).focus_handle);
+                    let fh = self.modal_fg_hex_input.read(cx).focus_handle.clone();
+                    window.focus(&fh, cx);
                 }
                 _ => {}
             }
         } else if self.bookmarks.is_note_modal_open {
             if self.input_focus == InputFocusTarget::BookmarkNote && !note_input_focused {
-                window.focus(&self.note_input.read(cx).focus_handle);
+                let fh = self.note_input.read(cx).focus_handle.clone();
+                window.focus(&fh, cx);
             }
         } else if self.filters.is_tab_rename_modal_open {
             if self.input_focus == InputFocusTarget::TabRename && !tab_rename_input_focused {
-                window.focus(&self.tab_rename_input.read(cx).focus_handle);
+                let fh = self.tab_rename_input.read(cx).focus_handle.clone();
+                window.focus(&fh, cx);
             }
         } else if self.command_palette.is_open {
             if !palette_input_focused {
-                window.focus(&self.palette_input.read(cx).focus_handle);
+                let fh = self.palette_input.read(cx).focus_handle.clone();
+                window.focus(&fh, cx);
             }
         } else if self.updater.is_modal_open {
             if !self.focus_handle.is_focused(window) {
-                window.focus(&self.focus_handle);
+                window.focus(&self.focus_handle, cx);
             }
         } else {
             let non_modal_target = resolve_non_modal_focus_target(
@@ -246,18 +252,20 @@ impl Render for LogAnalysisWorkspace {
             match non_modal_target {
                 InputFocusTarget::SearchBar => {
                     if !find_input_focused {
-                        window.focus(&self.find_input.read(cx).focus_handle);
+                        let fh = self.find_input.read(cx).focus_handle.clone();
+                        window.focus(&fh, cx);
                     }
                 }
                 InputFocusTarget::FilterRuleSearch => {
                     if !filter_rule_focused {
-                        window.focus(&self.filter_rule_input.read(cx).focus_handle);
+                        let fh = self.filter_rule_input.read(cx).focus_handle.clone();
+                        window.focus(&fh, cx);
                     }
                 }
                 _ => {
                     self.input_focus = InputFocusTarget::None;
                     if !self.focus_handle.is_focused(window) {
-                        window.focus(&self.focus_handle);
+                        window.focus(&self.focus_handle, cx);
                     }
                 }
             }
@@ -457,7 +465,8 @@ impl Render for LogAnalysisWorkspace {
                 }
                 this.toggle_search_bar(cx);
                 if this.search_ctrl.is_visible {
-                    window.focus(&this.find_input.read(cx).focus_handle);
+                    let fh = this.find_input.read(cx).focus_handle.clone();
+                    window.focus(&fh, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FindNext, _window, cx| {
@@ -496,7 +505,8 @@ impl Render for LogAnalysisWorkspace {
                     return;
                 }
                 this.open_add_filter_modal(cx);
-                window.focus(&this.modal_pattern_input.read(cx).focus_handle);
+                let fh = this.modal_pattern_input.read(cx).focus_handle.clone();
+                window.focus(&fh, cx);
             }))
             .on_action(cx.listener(|this, _: &SaveFilters, window, cx| {
                 if this.has_blocking_modal_open() {
@@ -540,7 +550,8 @@ impl Render for LogAnalysisWorkspace {
                 }
                 this.rename_current_tab(cx);
                 if this.filters.is_tab_rename_modal_open {
-                    window.focus(&this.tab_rename_input.read(cx).focus_handle);
+                    let fh = this.tab_rename_input.read(cx).focus_handle.clone();
+                    window.focus(&fh, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleTheme, _window, cx| {
@@ -631,7 +642,8 @@ impl Render for LogAnalysisWorkspace {
                 }
                 this.toggle_command_palette(cx);
                 if this.command_palette.is_open {
-                    window.focus(&this.palette_input.read(cx).focus_handle);
+                    let fh = this.palette_input.read(cx).focus_handle.clone();
+                    window.focus(&fh, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleBookmark, _window, cx| {
@@ -682,7 +694,8 @@ impl Render for LogAnalysisWorkspace {
                 }
                 this.open_note_modal_for_selected(cx);
                 if this.bookmarks.is_note_modal_open {
-                    window.focus(&this.note_input.read(cx).focus_handle);
+                    let fh = this.note_input.read(cx).focus_handle.clone();
+                    window.focus(&fh, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleEpsTimeline, _window, cx| {
@@ -996,7 +1009,7 @@ pub fn run_app() {
 
     logging::log_event("INFO", "LogAnalysis starting up");
 
-    Application::new().run(move |cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
         // Register Global Key Bindings
         register_global_keybindings(cx);
 
@@ -1019,10 +1032,10 @@ pub fn run_app() {
         };
 
         let initial_paths = cli_paths.clone();
-        if let Err(e) = cx.open_window(options, move |window, cx| {
+        let open_window_task = cx.open_window(options, move |window, cx| {
             let entity = cx.new(LogAnalysisWorkspace::new);
-            entity.update(cx, |workspace, _cx| {
-                window.focus(&workspace.focus_handle);
+            entity.update(cx, |workspace, cx| {
+                window.focus(&workspace.focus_handle, cx);
             });
             if initial_paths.is_empty() {
                 // Auto-scan ADB devices on startup in background when no initial file argument is provided
@@ -1039,12 +1052,16 @@ pub fn run_app() {
                 });
             }
             entity
-        }) {
-            logging::log_event(
-                "ERROR",
-                &format!("Failed to open LogAnalysis window: {:?}", e),
-            );
-        }
+        });
+        cx.spawn(async move |_| {
+            if let Err(e) = open_window_task.await {
+                logging::log_event(
+                    "ERROR",
+                    &format!("Failed to open LogAnalysis window: {:?}", e),
+                );
+            }
+        })
+        .detach();
     });
     logging::flush_logs();
 }

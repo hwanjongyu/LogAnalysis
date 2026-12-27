@@ -50,7 +50,8 @@ pub(super) fn render_pattern_suggestions(
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.apply_pattern_suggestion(idx, cx);
                     this.input_focus = InputFocusTarget::ModalPattern;
-                    window.focus(&this.modal_pattern_input.read(cx).focus_handle);
+                    let fh = this.modal_pattern_input.read(cx).focus_handle.clone();
+                    window.focus(&fh, cx);
                     cx.stop_propagation();
                 }))
                 .child(
@@ -161,7 +162,8 @@ pub(super) fn render_pattern_field(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         this.input_focus = InputFocusTarget::ModalPattern;
-                        window.focus(&this.modal_pattern_input.read(cx).focus_handle);
+                        let fh = this.modal_pattern_input.read(cx).focus_handle.clone();
+                        window.focus(&fh, cx);
                         cx.stop_propagation();
                         cx.notify();
                     }),
@@ -192,7 +194,8 @@ pub(super) fn render_pattern_field(
                                     input.clear(cx);
                                 });
                                 this.input_focus = InputFocusTarget::ModalPattern;
-                                window.focus(&this.modal_pattern_input.read(cx).focus_handle);
+                                let fh = this.modal_pattern_input.read(cx).focus_handle.clone();
+                                window.focus(&fh, cx);
                                 cx.stop_propagation();
                                 cx.notify();
                             }))

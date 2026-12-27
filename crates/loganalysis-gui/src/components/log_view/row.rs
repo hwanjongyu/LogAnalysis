@@ -341,7 +341,7 @@ pub(super) fn render_log_row(ctx: &LogRowRenderContext<'_>, idx: usize) -> State
                     if event.standard_click()
                         && event.click_count() == 2
                         && !mods.shift
-                        && !mods.secondary()
+                        && !mods.secondary(cx)
                     {
                         this.open_line_detail(cx);
                     }

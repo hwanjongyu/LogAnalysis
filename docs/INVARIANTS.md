@@ -16,9 +16,9 @@
 - **Prohibition**: GPUI's built-in `cx.prompt_for_paths` does not support file extension filter dropdowns and must never be used alone for dialogs requiring extension filtering.
 
 ### `[INV-01-B]` Modal Hierarchy & Linux X11 / Wayland Safety
-- In GPUI 0.2.2, `X11Window::window_handle()` is written upstream as `unimplemented!()`, causing an immediate panic/crash if called directly.
-- Therefore, on Linux X11, `w.window_handle()` must never be called directly; instead, `CustomX11WindowHandle` and `get_active_x11_window_id()` must be used to safely bind window manager modal focus.
-- Linux compositor detection (`is_wayland_display_active()` in `dialogs.rs`) mirrors GPUI's `guess_compositor()` / `ZED_HEADLESS` behavior to distinguish true Wayland sessions from XWayland or forced-X11 launches, and `attach_dialog_x11_id` filters invalid `0` XIDs before attaching modal handles.
+- In GPUI 0.2.2, `X11Window::window_handle()` was written upstream as `unimplemented!()`, causing an immediate panic/crash if called directly (and `WindowsWindow::display_handle()` likewise panicked on Windows).
+- Although GPUI 0.3.0 (`gpui_platform_linux 0.3.0` / `gpui_platform_windows 0.3.0`) implements `X11Window::window_handle()` (XCB) and `WindowsWindow::display_handle()` (`DisplayHandle::windows()`), `CustomX11WindowHandle`, `get_active_x11_window_id()`, and `SafeDialogParent` are **retained defensively** pending live X11 and Windows verification so `w.window_handle()` is never called directly on Linux X11.
+- Linux compositor detection (`is_wayland_display_active()` in `dialogs.rs`) distinguishes Wayland sessions (`WAYLAND_DISPLAY` non-empty and `ZED_HEADLESS` unset) from XWayland or forced-X11 launches, and `attach_dialog_x11_id` filters invalid `0` XIDs before attaching modal handles.
 - Dialogs must always open modally above the parent `LogAnalysis` window.
 
 ---

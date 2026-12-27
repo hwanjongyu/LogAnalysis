@@ -43,7 +43,8 @@ pub fn render_find_bar(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
                             this.input_focus = InputFocusTarget::SearchBar;
-                            window.focus(&this.find_input.read(cx).focus_handle);
+                            let fh = this.find_input.read(cx).focus_handle.clone();
+                            window.focus(&fh, cx);
                         }),
                     )
                     .child(workspace.find_input.clone()),

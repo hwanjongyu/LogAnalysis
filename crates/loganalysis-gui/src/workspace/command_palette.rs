@@ -91,7 +91,8 @@ impl LogAnalysisWorkspace {
                 self.toggle_search_bar(cx);
                 if self.search_ctrl.is_visible {
                     if let Some(win) = window.as_mut() {
-                        win.focus(&self.find_input.read(cx).focus_handle);
+                        let fh = self.find_input.read(cx).focus_handle.clone();
+                        win.focus(&fh, cx);
                     }
                 }
             }
@@ -100,7 +101,8 @@ impl LogAnalysisWorkspace {
             PaletteCommandId::AddFilterRule => {
                 self.open_add_filter_modal(cx);
                 if let Some(win) = window.as_mut() {
-                    win.focus(&self.modal_pattern_input.read(cx).focus_handle);
+                    let fh = self.modal_pattern_input.read(cx).focus_handle.clone();
+                    win.focus(&fh, cx);
                 }
             }
             PaletteCommandId::AddFilterTab => self.add_filter_tab(cx),
@@ -109,7 +111,8 @@ impl LogAnalysisWorkspace {
                 self.rename_current_tab(cx);
                 if self.filters.is_tab_rename_modal_open {
                     if let Some(win) = window.as_mut() {
-                        win.focus(&self.tab_rename_input.read(cx).focus_handle);
+                        let fh = self.tab_rename_input.read(cx).focus_handle.clone();
+                        win.focus(&fh, cx);
                     }
                 }
             }

@@ -323,13 +323,16 @@ impl LogAnalysisWorkspace {
             self.input_focus = next_target;
             match next_target {
                 InputFocusTarget::ModalPattern => {
-                    window.focus(&self.modal_pattern_input.read(cx).focus_handle);
+                    let fh = self.modal_pattern_input.read(cx).focus_handle.clone();
+                    window.focus(&fh, cx);
                 }
                 InputFocusTarget::ModalBgHex => {
-                    window.focus(&self.modal_bg_hex_input.read(cx).focus_handle);
+                    let fh = self.modal_bg_hex_input.read(cx).focus_handle.clone();
+                    window.focus(&fh, cx);
                 }
                 InputFocusTarget::ModalFgHex => {
-                    window.focus(&self.modal_fg_hex_input.read(cx).focus_handle);
+                    let fh = self.modal_fg_hex_input.read(cx).focus_handle.clone();
+                    window.focus(&fh, cx);
                 }
                 _ => {}
             }
@@ -529,7 +532,7 @@ impl LogAnalysisWorkspace {
                             H_SCROLL_STEP_PX
                         };
                         let state = handle.0.borrow();
-                        let max_x: f32 = state.base_handle.max_offset().width.into();
+                        let max_x: f32 = state.base_handle.max_offset().x.into();
                         let cur = state.base_handle.offset();
                         let cur_x: f32 = cur.x.into();
                         let next_x = match key {

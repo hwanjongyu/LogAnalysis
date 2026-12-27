@@ -155,12 +155,12 @@ pub fn render_filter_dock(
                                             if event.standard_click() && event.click_count() == 2 {
                                                 this.open_tab_rename_modal_for_index(t_idx, cx);
                                                 if this.filters.is_tab_rename_modal_open {
-                                                    window.focus(
-                                                        &this
-                                                            .tab_rename_input
-                                                            .read(cx)
-                                                            .focus_handle,
-                                                    );
+                                                    let fh = this
+                                                        .tab_rename_input
+                                                        .read(cx)
+                                                        .focus_handle
+                                                        .clone();
+                                                    window.focus(&fh, cx);
                                                 }
                                             } else {
                                                 this.select_tab(t_idx, cx);
@@ -212,7 +212,8 @@ pub fn render_filter_dock(
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.rename_current_tab(cx);
                                     if this.filters.is_tab_rename_modal_open {
-                                        window.focus(&this.tab_rename_input.read(cx).focus_handle);
+                                        let fh = this.tab_rename_input.read(cx).focus_handle.clone();
+                                        window.focus(&fh, cx);
                                     }
                                 }))
                                 .child("✎"),
@@ -333,7 +334,8 @@ pub fn render_filter_dock(
                         ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_add_filter_modal(cx);
-                            window.focus(&this.modal_pattern_input.read(cx).focus_handle);
+                            let fh = this.modal_pattern_input.read(cx).focus_handle.clone();
+                            window.focus(&fh, cx);
                         }))
                         .child(if is_bottom_dock { "+ New Rule" } else { "+" })
                         .when(is_bottom_dock, |s| {
@@ -439,11 +441,12 @@ pub fn render_filter_dock(
                             changed = true;
                         }
 
+                        let max_off = this.filter_rules_scroll_handle.max_offset();
                         if let Some(next_offset) = resolve_drag_auto_scroll_in_viewport(
                             event.event.position,
                             scroll_bounds,
                             scroll_offset,
-                            this.filter_rules_scroll_handle.max_offset(),
+                            size(max_off.x, max_off.y),
                         ) {
                             this.filter_rules_scroll_handle.set_offset(next_offset);
                             changed = true;
@@ -504,9 +507,12 @@ pub fn render_filter_dock(
                                             .gap_1p5()
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.open_add_filter_modal(cx);
-                                                window.focus(
-                                                    &this.modal_pattern_input.read(cx).focus_handle,
-                                                );
+                                                let fh = this
+                                                    .modal_pattern_input
+                                                    .read(cx)
+                                                    .focus_handle
+                                                    .clone();
+                                                window.focus(&fh, cx);
                                             }))
                                             .child("+ Add Rule")
                                             .child(

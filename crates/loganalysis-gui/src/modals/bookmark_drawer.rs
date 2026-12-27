@@ -164,8 +164,9 @@ pub fn render_bookmark_drawer(
                                                     b_source_idx,
                                                     cx,
                                                 );
-                                                window
-                                                    .focus(&this.note_input.read(cx).focus_handle);
+                                                let fh =
+                                                    this.note_input.read(cx).focus_handle.clone();
+                                                window.focus(&fh, cx);
                                             }))
                                             .child("📝 Note"),
                                     )

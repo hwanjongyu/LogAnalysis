@@ -359,7 +359,7 @@ impl LogAnalysisWorkspace {
         self.copy_generation = self.copy_generation.wrapping_add(1);
         self.input_focus = InputFocusTarget::None;
 
-        let secondary = modifiers.secondary();
+        let secondary = modifiers.secondary(cx);
         let shift = modifiers.shift;
 
         {

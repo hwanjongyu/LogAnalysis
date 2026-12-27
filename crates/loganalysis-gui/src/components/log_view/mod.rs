@@ -923,66 +923,64 @@ fn render_log_list(
             .with_width_from_item(widest_row_idx);
     }
 
-    list = list.on_scroll_wheel(
-        cx.listener(move |this, event: &ScrollWheelEvent, window, cx| {
-            let handle = if is_primary {
-                &this.scroll_handle
-            } else {
-                &this.secondary_scroll_handle
-            };
-            let last_clamped_y_cell = this.viewport_scroll.last_clamped_scroll_y_cell(is_primary);
-            if !this.full_line_display || !event.modifiers.shift {
-                let clamped_y = read_clamped_vertical_scroll_y(handle);
-                last_clamped_y_cell.set(clamped_y);
-                if should_evaluate_wheel_auto_scroll(
-                    is_primary,
-                    this.adb.is_streaming,
-                    event.modifiers.shift,
-                ) {
-                    let delta_y = f32::from(event.delta.pixel_delta(window.line_height()).y);
-                    let max_y = f32::from(handle.0.borrow().base_handle.max_offset().height);
-                    let row_h = log_row_height_px(f32::from(this.font_size));
-                    let next_auto = resolve_wheel_auto_scroll(
-                        this.adb.auto_scroll,
-                        delta_y,
-                        clamped_y,
-                        max_y,
-                        row_h,
-                    );
-                    if next_auto != this.adb.auto_scroll {
-                        this.adb.auto_scroll = next_auto;
-                        if next_auto {
-                            this.adb.clear_unseen_live_lines();
-                        }
-                        cx.notify();
-                    }
-                }
-                return;
-            }
-            let pixel_delta = event.delta.pixel_delta(window.line_height());
-            if pixel_delta.x.is_zero() && !pixel_delta.y.is_zero() {
-                let state = handle.0.borrow();
-                let max_offset = state.base_handle.max_offset();
-                let max_x: f32 = max_offset.width.into();
-                let max_y: f32 = max_offset.height.into();
-                let cur = state.base_handle.offset();
-                let (next_x, restored_y) = compute_shift_horizontal_scroll(
-                    f32::from(cur.x),
-                    f32::from(pixel_delta.y),
-                    max_x,
-                    last_clamped_y_cell.get(),
+    list = list.on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
+        let handle = if is_primary {
+            &this.scroll_handle
+        } else {
+            &this.secondary_scroll_handle
+        };
+        let last_clamped_y_cell = this.viewport_scroll.last_clamped_scroll_y_cell(is_primary);
+        if !this.full_line_display || !event.modifiers.shift {
+            let clamped_y = read_clamped_vertical_scroll_y(handle);
+            last_clamped_y_cell.set(clamped_y);
+            if should_evaluate_wheel_auto_scroll(
+                is_primary,
+                this.adb.is_streaming,
+                event.modifiers.shift,
+            ) {
+                let delta_y = f32::from(event.delta.pixel_delta(window.line_height()).y);
+                let max_y = f32::from(handle.0.borrow().base_handle.max_offset().y);
+                let row_h = log_row_height_px(f32::from(this.font_size));
+                let next_auto = resolve_wheel_auto_scroll(
+                    this.adb.auto_scroll,
+                    delta_y,
+                    clamped_y,
                     max_y,
+                    row_h,
                 );
-                state
-                    .base_handle
-                    .set_offset(point(px(next_x), px(restored_y)));
-                drop(state);
-                last_clamped_y_cell.set(restored_y);
-                cx.stop_propagation();
-                cx.notify();
+                if next_auto != this.adb.auto_scroll {
+                    this.adb.auto_scroll = next_auto;
+                    if next_auto {
+                        this.adb.clear_unseen_live_lines();
+                    }
+                    cx.notify();
+                }
             }
-        }),
-    );
+            return;
+        }
+        let pixel_delta = event.delta.pixel_delta(window.line_height());
+        if pixel_delta.x.is_zero() && !pixel_delta.y.is_zero() {
+            let state = handle.0.borrow();
+            let max_offset = state.base_handle.max_offset();
+            let max_x: f32 = max_offset.x.into();
+            let max_y: f32 = max_offset.y.into();
+            let cur = state.base_handle.offset();
+            let (next_x, restored_y) = compute_shift_horizontal_scroll(
+                f32::from(cur.x),
+                f32::from(pixel_delta.y),
+                max_x,
+                last_clamped_y_cell.get(),
+                max_y,
+            );
+            state
+                .base_handle
+                .set_offset(point(px(next_x), px(restored_y)));
+            drop(state);
+            last_clamped_y_cell.set(restored_y);
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }));
 
     let scroll_handle = if is_primary {
         workspace.scroll_handle.clone()
@@ -990,7 +988,7 @@ fn render_log_list(
         workspace.secondary_scroll_handle.clone()
     };
 
-    let list_el = list.track_scroll(scroll_handle.clone()).flex_1().h_full();
+    let list_el = list.track_scroll(&scroll_handle).flex_1().h_full();
 
     let scrollbar_track =
         render_vertical_scrollbar_track(workspace, &scroll_handle, row_count, is_primary, cx);

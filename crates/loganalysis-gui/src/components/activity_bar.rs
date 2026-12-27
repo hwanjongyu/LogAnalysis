@@ -300,7 +300,8 @@ pub fn render_activity_bar(
             |this, window, cx| {
                 this.toggle_command_palette(cx);
                 if this.command_palette.is_open {
-                    window.focus(&this.palette_input.read(cx).focus_handle);
+                    let fh = this.palette_input.read(cx).focus_handle.clone();
+                    window.focus(&fh, cx);
                 }
             },
         ))

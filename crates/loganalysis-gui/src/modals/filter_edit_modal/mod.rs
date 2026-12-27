@@ -98,7 +98,8 @@ fn render_modal_flag_checkbox(
                 }
             }
             this.input_focus = InputFocusTarget::ModalPattern;
-            window.focus(&this.modal_pattern_input.read(cx).focus_handle);
+            let fh = this.modal_pattern_input.read(cx).focus_handle.clone();
+            window.focus(&fh, cx);
             cx.stop_propagation();
             cx.notify();
         }))
@@ -380,12 +381,12 @@ pub fn render_filter_edit_modal(
                                                             this.sync_modal_fg_hex_input(cx);
                                                             this.input_focus =
                                                                 InputFocusTarget::ModalPattern;
-                                                            window.focus(
-                                                                &this
-                                                                    .modal_pattern_input
-                                                                    .read(cx)
-                                                                    .focus_handle,
-                                                            );
+                                                            let fh = this
+                                                                .modal_pattern_input
+                                                                .read(cx)
+                                                                .focus_handle
+                                                                .clone();
+                                                            window.focus(&fh, cx);
                                                             cx.stop_propagation();
                                                             cx.notify();
                                                         },

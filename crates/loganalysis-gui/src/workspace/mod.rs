@@ -1063,11 +1063,7 @@ impl LogAnalysisWorkspace {
         let bounds = self.recent_workspaces_scroll_handle.bounds();
         let track_top: f32 = bounds.origin.y.into();
         let track_height: f32 = bounds.size.height.into();
-        let max_scroll_y: f32 = self
-            .recent_workspaces_scroll_handle
-            .max_offset()
-            .height
-            .into();
+        let max_scroll_y: f32 = self.recent_workspaces_scroll_handle.max_offset().y.into();
         if track_height <= 0.0 || max_scroll_y <= 0.0 {
             return;
         }

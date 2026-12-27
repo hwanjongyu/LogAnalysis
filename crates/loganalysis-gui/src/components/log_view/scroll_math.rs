@@ -267,7 +267,7 @@ pub fn clamp_horizontal_scroll_x(scroll_x: f32, max_scroll_x: f32) -> f32 {
 /// Reads and clamps a `UniformListScrollHandle`'s current vertical scroll offset into `[-max_y, 0.0]`.
 pub(crate) fn read_clamped_vertical_scroll_y(handle: &UniformListScrollHandle) -> f32 {
     let st = handle.0.borrow();
-    let max_y: f32 = st.base_handle.max_offset().height.into();
+    let max_y: f32 = st.base_handle.max_offset().y.into();
     let raw_y: f32 = st.base_handle.offset().y.into();
     clamp_non_positive_scroll_offset(raw_y, max_y)
 }

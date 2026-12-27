@@ -44,6 +44,17 @@ pub fn resolve_drop_position_from_bounds(
     }
 }
 
+/// Inclusive `[origin, origin + size]` point-in-bounds check preserving GPUI 0.2.2's
+/// closed `Bounds::contains` semantics (GPUI 0.3.0 switched `Bounds::contains` to half-open
+/// `[origin, origin + size)`). Keeps row-seam and outer-edge drag hit-testing unchanged.
+#[inline]
+fn bounds_contains_inclusive(bounds: Bounds<Pixels>, point: Point<Pixels>) -> bool {
+    point.x >= bounds.origin.x
+        && point.x <= bounds.origin.x + bounds.size.width
+        && point.y >= bounds.origin.y
+        && point.y <= bounds.origin.y + bounds.size.height
+}
+
 /// Resolves the hovered `FilterDropTarget` inside `scroll_bounds` from painted row/tail bounds.
 /// Returns `None` if `pointer_pos` is outside `scroll_bounds` or in padding/scrollbar gutters.
 pub fn resolve_drop_target_at_position(
@@ -52,13 +63,13 @@ pub fn resolve_drop_target_at_position(
     row_screen_bounds: &[Bounds<Pixels>],
     tail_screen_bounds: Option<Bounds<Pixels>>,
 ) -> Option<FilterDropTarget> {
-    if !scroll_bounds.contains(&pointer_pos) || row_screen_bounds.is_empty() {
+    if !bounds_contains_inclusive(scroll_bounds, pointer_pos) || row_screen_bounds.is_empty() {
         return None;
     }
     for (idx, bounds) in row_screen_bounds.iter().enumerate() {
         if bounds.size.width > px(0.0)
             && bounds.size.height > px(0.0)
-            && bounds.contains(&pointer_pos)
+            && bounds_contains_inclusive(*bounds, pointer_pos)
         {
             return Some(FilterDropTarget {
                 target_row_index: idx,
@@ -69,7 +80,7 @@ pub fn resolve_drop_target_at_position(
     if let Some(tail_bounds) = tail_screen_bounds {
         if tail_bounds.size.width > px(0.0)
             && tail_bounds.size.height > px(0.0)
-            && tail_bounds.contains(&pointer_pos)
+            && bounds_contains_inclusive(tail_bounds, pointer_pos)
         {
             return Some(FilterDropTarget {
                 target_row_index: row_screen_bounds.len() - 1,
@@ -116,7 +127,7 @@ pub fn resolve_drag_auto_scroll_in_viewport(
     current_offset: Point<Pixels>,
     max_offset: Size<Pixels>,
 ) -> Option<Point<Pixels>> {
-    if !scroll_bounds.contains(&pointer_pos) {
+    if !bounds_contains_inclusive(scroll_bounds, pointer_pos) {
         return None;
     }
     compute_drag_auto_scroll_offset(pointer_pos.y, scroll_bounds, current_offset, max_offset)

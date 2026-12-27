@@ -219,7 +219,8 @@ pub(super) fn render_filter_rule_search_box(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         this.input_focus = InputFocusTarget::FilterRuleSearch;
-                        window.focus(&this.filter_rule_input.read(cx).focus_handle);
+                        let fh = this.filter_rule_input.read(cx).focus_handle.clone();
+                        window.focus(&fh, cx);
                     }),
                 )
                 .child(workspace.filter_rule_input.clone()),
@@ -361,7 +362,7 @@ pub(super) fn render_filter_rule_slot(
                 .tooltip(render_tooltip("Drag to reorder rule", None, theme))
                 .on_drag(drag_payload, move |payload, _offset, window, cx| {
                     let _ = workspace_weak.update(cx, |ws, cx| {
-                        window.focus(&ws.focus_handle);
+                        window.focus(&ws.focus_handle, cx);
                         ws.filters.dragging_rule_index = Some(payload.source_index);
                         ws.filters.hovered_rule_id = None;
                         cx.notify();
@@ -585,7 +586,8 @@ pub(super) fn render_filter_rule_slot(
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.open_edit_filter_modal(r_idx, cx);
-                        window.focus(&this.modal_pattern_input.read(cx).focus_handle);
+                        let fh = this.modal_pattern_input.read(cx).focus_handle.clone();
+                        window.focus(&fh, cx);
                     }))
                     .child("✎"),
             )
@@ -649,7 +651,8 @@ pub(super) fn render_filter_rule_slot(
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             if event.standard_click() && event.click_count() == 2 {
                 this.open_edit_filter_modal(r_idx, cx);
-                window.focus(&this.modal_pattern_input.read(cx).focus_handle);
+                let fh = this.modal_pattern_input.read(cx).focus_handle.clone();
+                window.focus(&fh, cx);
                 cx.stop_propagation();
             }
         }))

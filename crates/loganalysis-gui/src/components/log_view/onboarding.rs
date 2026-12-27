@@ -743,7 +743,7 @@ pub(super) fn render_onboarding_empty_state(
                         let rendered_max_scroll_y: f32 = workspace
                             .recent_workspaces_scroll_handle
                             .max_offset()
-                            .height
+                            .y
                             .into();
                         let rendered_scroll_y: f32 =
                             (-workspace.recent_workspaces_scroll_handle.offset().y).into();
@@ -766,7 +766,7 @@ pub(super) fn render_onboarding_empty_state(
                                 let latest_track_height: f32 =
                                     handle_for_prepaint.bounds().size.height.into();
                                 let latest_max_scroll_y: f32 =
-                                    handle_for_prepaint.max_offset().height.into();
+                                    handle_for_prepaint.max_offset().y.into();
                                 let latest_scroll_y: f32 =
                                     (-handle_for_prepaint.offset().y).into();
                                 if (latest_max_scroll_y - rendered_max_scroll_y).abs() > 0.5
@@ -787,15 +787,15 @@ pub(super) fn render_onboarding_empty_state(
                                     .h_full()
                                     .overflow_y_scroll()
                                     .track_scroll(&workspace.recent_workspaces_scroll_handle)
-                                    .on_scroll_wheel(cx.listener(
-                                        |this, event: &ScrollWheelEvent, window, cx| {
+                                    .on_scroll(cx.listener(
+                                        |this, event: &ScrollEvent, window, cx| {
                                             let delta_y = f32::from(
                                                 event.delta.pixel_delta(window.line_height()).y,
                                             );
                                             let max_scroll_y = f32::from(
                                                 this.recent_workspaces_scroll_handle
                                                     .max_offset()
-                                                    .height,
+                                                    .y,
                                             )
                                             .max(0.0);
                                             let (next_offset_y, consume) =
